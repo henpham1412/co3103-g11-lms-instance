@@ -24,12 +24,13 @@ FROM eclipse-temurin:25-jre
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home app \
- && mkdir -p /data/lms-files /data/class-thumbnails && chown -R app:app /data
+ && mkdir -p /data/lms-files /data/class-thumbnails /data/assignment-files && chown -R app:app /data
 WORKDIR /app
 COPY --from=build /workspace/app.jar /app/app.jar
 ENV LMS_FFPROBE_EXECUTABLE=/usr/bin/ffprobe \
     LMS_STORAGE_LOCAL_DIRECTORY=/data/lms-files \
     LMS_CLASS_THUMBNAIL_DIRECTORY=/data/class-thumbnails \
+    LMS_STORAGE_ASSIGNMENTS_DIRECTORY=/data/assignment-files \
     JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
 USER 10001:10001
 EXPOSE 8081

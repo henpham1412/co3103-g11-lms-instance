@@ -52,3 +52,4 @@ Thumbs.db
 /var/
 !.env.docker.example
 /secrets/
+__pycache__/

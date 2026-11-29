@@ -96,6 +96,7 @@ services:
     volumes:
       - lms-files:/data/lms-files
       - lms-class-thumbnails:/data/class-thumbnails
+      - lms-assignment-files:/data/assignment-files
     networks: [backend]
 
   frontend:
@@ -130,6 +131,7 @@ volumes:
   lms-db-data:
   lms-files:
   lms-class-thumbnails:
+  lms-assignment-files:
 
 networks:
   backend:
