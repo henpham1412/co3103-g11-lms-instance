@@ -53,3 +53,4 @@ Thumbs.db
 !.env.docker.example
 /secrets/
 __pycache__/
+verify-e2e-last.json
