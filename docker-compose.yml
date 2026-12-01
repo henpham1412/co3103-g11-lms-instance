@@ -58,7 +58,7 @@ services:
       MAIL_PASSWORD: ${MAIL_PASSWORD:-}
       APP_RESET_PASSWORD_BASE_URL: ${APP_RESET_PASSWORD_BASE_URL:-http://localhost:3000/reset-password}
       # Only the nginx gateway on the private Docker network may supply X-Forwarded-For.
-      RECOVERY_TRUSTED_PROXIES: 172.31.250.0/24
+      RECOVERY_TRUSTED_PROXIES: ${DOCKER_SUBNET:-172.31.250.0/24}
     # Signing and recovery keys persist as bind-mounted secret files, so tokens survive recreation.
     entrypoint:
       - sh
@@ -137,4 +137,4 @@ networks:
   backend:
     ipam:
       config:
-        - subnet: 172.31.250.0/24
+        - subnet: ${DOCKER_SUBNET:-172.31.250.0/24}
