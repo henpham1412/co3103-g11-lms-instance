@@ -2,30 +2,74 @@
 """Opt-in, idempotent demo seeder for the CO3103 G11 Docker stack (DEMO ONLY).
 
 Business records (classes, chapters, lessons, materials, quizzes, questions, attempts,
-assignments, submissions, grades, skill topics, discussions, reports) are created through the
-real HTTP APIs behind the nginx gateway. Quizzes use POST /lessons/{id}/activities with an
-embedded `quiz` object; there is no direct SQL for any business record.
+assignments, submissions, grades, skill topics, lesson completions, discussions, reports)
+are created through the real HTTP APIs behind the nginx gateway. Quizzes use
+POST /lessons/{id}/activities with an embedded `quiz` object; there is no direct SQL for
+any business record.
 
-Only two operator provisioning steps use SQL, because the approved LMS-2 policy has no
-user-provisioning API (a valid token never auto-creates local access):
+Only two operator provisioning steps use parameterized psql calls, because the approved
+LMS-2 policy has no user-provisioning API (a valid token never auto-creates local access):
   1. Central Identity: INSERT the LMS OAuth client (`lms_clients`).
   2. LMS: INSERT `lms_user_access` rows as STUDENT/ACTIVE for demo accounts. Roles are then
      raised (TUTOR, second ADMINISTRATOR) or SUSPENDED via the Administrator PATCH API.
 The first Administrator is created by the documented one-time bootstrap CLI.
 
-Safety: refuses to run without --confirm-demo-seed (or DEMO_SEED_ENABLED=true) and never
-runs automatically. Re-running is safe: every record is looked up by a natural key first.
+Safety safeguards (cannot accidentally seed production):
+  - Refuses to run without --confirm-demo-seed (or DEMO_SEED_ENABLED=true).
+  - Safely parses .env.docker (allowlisted keys only; never executes shell code) so custom
+    local ports (e.g. PUBLIC_ORIGIN=http://localhost:3001) and LMS_CLIENT_ID stay aligned.
+  - Verifies that PUBLIC_ORIGIN is local (localhost/127.0.0.1) unless --allow-non-local-demo
+    is passed, AND verifies that the HTTP gateway JWKS matches the local Compose
+    central-identity container's JWKS (proving API target == DB target).
+  - Refuses to proceed if existing non-demo accounts (outside @demo.lms.test) exist in
+    either database.
 """
-import argparse, datetime as dt, json, os, subprocess, sys, urllib.error, urllib.request, uuid
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ORIGIN = os.environ.get("PUBLIC_ORIGIN", "http://localhost:3000").rstrip("/")
+ENV_FILE = os.path.join(ROOT, ".env.docker")
+ENV_ALLOWLIST = {"PUBLIC_ORIGIN", "LMS_CLIENT_ID", "FRONTEND_PORT", "CI_DB_NAME", "LMS_DB_NAME"}
+
+
+def load_docker_env(path=ENV_FILE):
+    """Safely parse allowlisted KEY=VALUE entries from .env.docker without shell execution."""
+    parsed = {}
+    if not os.path.isfile(path):
+        return parsed
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            if key not in ENV_ALLOWLIST:
+                continue
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            parsed[key] = val
+    return parsed
+
+
+_DOCKER_ENV = load_docker_env()
+ORIGIN = (os.environ.get("PUBLIC_ORIGIN") or _DOCKER_ENV.get("PUBLIC_ORIGIN") or "http://localhost:3000").rstrip("/")
 CI = ORIGIN + "/identity/api/v1"
 LMS = ORIGIN + "/lms/api/v1"
-CLIENT_ID = os.environ.get("LMS_CLIENT_ID", "g11-lms")
+CLIENT_ID = os.environ.get("LMS_CLIENT_ID") or _DOCKER_ENV.get("LMS_CLIENT_ID") or "g11-lms"
 REDIRECT = ORIGIN + "/"
 PASSWORD = os.environ.get("DEMO_PASSWORD", "Demo@12345")
-COMPOSE = ["docker", "compose", "--env-file", os.path.join(ROOT, ".env.docker"), "-f", os.path.join(ROOT, "docker-compose.yml")]
+COMPOSE = ["docker", "compose", "--env-file", ENV_FILE, "-f", os.path.join(ROOT, "docker-compose.yml")]
 DOMAIN = "demo.lms.test"
 
 USERS = [  # key, full name, final role, final status
@@ -106,20 +150,108 @@ def make_pdf(title, lines):
     return pdf
 
 
-def psql(service, sql):
-    cmd = COMPOSE + ["exec", "-T", service, "sh", "-c", 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At']
-    r = subprocess.run(cmd, input=sql, text=True, capture_output=True)
+def _compose_env():
+    env = os.environ.copy()
+    env["MSYS_NO_PATHCONV"] = "1"
+    return env
+
+
+def psql(service, sql, params=None):
+    """Execute SQL inside a Compose PostgreSQL container using safe psql -v variable quoting."""
+    exec_args = ["exec", "-T"]
+    var_flags = []
+    if params:
+        for idx, (k, v) in enumerate(params.items()):
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+                raise ValueError(f"Invalid SQL parameter name: {k}")
+            env_name = f"PSQL_P_{idx}"
+            exec_args.extend(["-e", f"{env_name}={v}"])
+            var_flags.append(f'-v {k}="${env_name}"')
+    var_str = " ".join(var_flags)
+    cmd = COMPOSE + exec_args + [
+        service,
+        "sh",
+        "-c",
+        f'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 {var_str} -At',
+    ]
+    r = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=_compose_env())
     if r.returncode:
         raise ApiError("psql failed: " + r.stderr[:300])
     return r.stdout.strip()
 
 
+def validate_client_config():
+    if not CLIENT_ID or len(CLIENT_ID) > 100 or any(c.isspace() or ord(c) < 32 for c in CLIENT_ID):
+        raise ApiError(f"Invalid LMS_CLIENT_ID: {CLIENT_ID!r}")
+    parsed = urllib.parse.urlparse(REDIRECT)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or any(c.isspace() or ord(c) < 32 for c in REDIRECT):
+        raise ApiError(f"Invalid PUBLIC_ORIGIN/REDIRECT: {REDIRECT!r}")
+    return parsed
+
+
+def verify_demo_target(allow_non_local=False):
+    """Verify target is the local disposable demo stack and contains no non-demo accounts."""
+    parsed = validate_client_config()
+    host = (parsed.hostname or "").lower()
+    if not allow_non_local and host not in ("localhost", "127.0.0.1"):
+        raise ApiError(
+            f"Refusing to run against non-local PUBLIC_ORIGIN ({ORIGIN}). "
+            "Demo scripts target local stacks only (pass --allow-non-local-demo to override)."
+        )
+    if not os.path.isfile(ENV_FILE):
+        raise ApiError(f"Missing {ENV_FILE}; run scripts/init-docker-env.sh first.")
+
+    # 1. Confirm Compose services exist and are healthy
+    ps = subprocess.run(
+        COMPOSE + ["ps", "--format", "{{.Service}}|{{.Health}}"],
+        text=True, capture_output=True, env=_compose_env(),
+    )
+    if ps.returncode != 0:
+        raise ApiError("docker compose ps failed: " + ps.stderr[:300])
+    health = dict(line.split("|", 1) for line in ps.stdout.strip().splitlines() if "|" in line)
+    required = ("central-identity-db", "lms-db", "central-identity", "lms-instance", "frontend")
+    unhealthy = [s for s in required if health.get(s) != "healthy"]
+    if unhealthy:
+        raise ApiError(f"Compose stack is not healthy for services: {unhealthy}")
+
+    # 2. Prove HTTP gateway target and Compose central-identity container share the exact same JWKS
+    _, ext_jwks = http("GET", f"{ORIGIN}/identity/.well-known/jwks.json")
+    int_res = subprocess.run(
+        COMPOSE + ["exec", "-T", "central-identity", "curl", "-fsS", "http://127.0.0.1:8080/.well-known/jwks.json"],
+        text=True, capture_output=True, env=_compose_env(),
+    )
+    if int_res.returncode != 0:
+        raise ApiError("Failed to read internal JWKS from central-identity container: " + int_res.stderr[:200])
+    int_jwks = json.loads(int_res.stdout)
+    if json.dumps(ext_jwks, sort_keys=True) != json.dumps(int_jwks, sort_keys=True):
+        raise ApiError(
+            f"Safety abort: PUBLIC_ORIGIN ({ORIGIN}) JWKS does not match local Compose central-identity container. "
+            "Refusing to mix API and DB targets."
+        )
+
+    # 3. Refuse if non-demo accounts exist in either database (prevents accidental production mutation)
+    pattern = f"%@{DOMAIN}"
+    non_demo_ci = int(psql("central-identity-db", "SELECT count(*) FROM users WHERE email NOT LIKE :'pat';", {"pat": pattern}) or 0)
+    non_demo_lms = int(psql("lms-db", "SELECT count(*) FROM lms_user_access WHERE email NOT LIKE :'pat';", {"pat": pattern}) or 0)
+    if non_demo_ci > 0 or non_demo_lms > 0:
+        raise ApiError(
+            f"Safety abort: detected existing non-demo accounts (central-identity={non_demo_ci}, lms={non_demo_lms}). "
+            "Refusing to run demo scripts against a database with non-demo users."
+        )
+
+
 # ---------------------------------------------------------------- provisioning
 def provision():
     print("== provisioning")
-    psql("central-identity-db",
-         f"INSERT INTO lms_clients(client_id,client_name,redirect_uris,is_active) VALUES "
-         f"('{CLIENT_ID}','G11 LMS',ARRAY['{REDIRECT}'],true) ON CONFLICT (client_id) DO NOTHING;")
+    psql(
+        "central-identity-db",
+        "INSERT INTO lms_clients(client_id,client_name,redirect_uris,is_active) "
+        "VALUES (:'cid','G11 LMS',ARRAY[:'redir'],true) "
+        "ON CONFLICT (client_id) DO UPDATE "
+        "SET redirect_uris = CASE WHEN :'redir' = ANY(lms_clients.redirect_uris) "
+        "THEN lms_clients.redirect_uris ELSE array_append(lms_clients.redirect_uris, :'redir') END;",
+        {"cid": CLIENT_ID, "redir": REDIRECT},
+    )
     tokens, ids = {}, {}
     for key, name, _, _ in USERS:
         st, _ = http("POST", CI + "/auth/register", body={"email": email(key), "password": PASSWORD, "full_name": name}, ok=None)
@@ -131,16 +263,30 @@ def provision():
     count = psql("lms-db", "SELECT count(*) FROM lms_user_access WHERE lms_role='ADMINISTRATOR';")
     if count == "0":
         print("   running one-time administrator bootstrap CLI for admin1")
-        r = subprocess.run(COMPOSE + ["run", "--rm", "--no-deps", "-T", "lms-instance",
-                                      "--spring.main.web-application-type=none", "--lms.bootstrap.admin.enabled=true",
-                                      f"--lms.bootstrap.admin.user-id={ids['admin1']}", "--lms.bootstrap.admin.full-name=" + USERS[0][1],
-                                      f"--lms.bootstrap.admin.email={email('admin1')}"], capture_output=True, text=True)
+        r = subprocess.run(
+            COMPOSE + [
+                "run", "--rm", "--no-deps", "-T", "lms-instance",
+                "--spring.main.web-application-type=none",
+                "--lms.bootstrap.admin.enabled=true",
+                f"--lms.bootstrap.admin.user-id={ids['admin1']}",
+                "--lms.bootstrap.admin.full-name=" + USERS[0][1],
+                f"--lms.bootstrap.admin.email={email('admin1')}",
+            ],
+            capture_output=True, text=True, env=_compose_env(),
+        )
         if r.returncode:
             raise ApiError("bootstrap failed: " + r.stdout[-400:])
-    # SQL provisioning: local access as STUDENT/ACTIVE for every other demo account (idempotent).
-    vals = ",".join(f"('{ids[k]}','{n}','{email(k)}','STUDENT','ACTIVE')" for k, n, _, _ in USERS if k != "admin1")
-    psql("lms-db", f"INSERT INTO lms_user_access(user_id,full_name,email,lms_role,access_status) VALUES {vals} ON CONFLICT (user_id) DO NOTHING;")
-    # Role/status changes use the supported Administrator API.
+    # Safe parameterized SQL provisioning: local access as STUDENT/ACTIVE for every other demo account.
+    for k, n, _, _ in USERS:
+        if k == "admin1":
+            continue
+        psql(
+            "lms-db",
+            "INSERT INTO lms_user_access(user_id,full_name,email,lms_role,access_status) "
+            "VALUES (:'uid'::uuid, :'fname', :'mail', 'STUDENT', 'ACTIVE') ON CONFLICT (user_id) DO NOTHING;",
+            {"uid": ids[k], "fname": n, "mail": email(k)},
+        )
+    # Role/status changes use the supported Administrator API (produces audit logs).
     admin = tokens["admin1"]
     for key, _, role, status in USERS:
         if key == "admin1":
@@ -216,8 +362,10 @@ def ensure_material(tok, cid, lid, title, kind, order, content=None, url=None, p
         return
     meta = {"title": title, "material_type": kind, "sequence_order": order, "status": "PUBLISHED"}
     if pdf is not None:
-        body, ct = multipart([("metadata", None, "application/json", json.dumps({**meta, "file_url": None, "content": None}).encode()),
-                              ("file", title.replace(" ", "_") + ".pdf", "application/pdf", pdf)])
+        body, ct = multipart([
+            ("metadata", None, "application/json", json.dumps({**meta, "file_url": None, "content": None}).encode()),
+            ("file", title.replace(" ", "_") + ".pdf", "application/pdf", pdf),
+        ])
         http("POST", f"{LMS}/lessons/{lid}/materials", tok, raw=body, ctype=ct)
     else:
         if content:
@@ -235,8 +383,14 @@ def find_activity(tok, cid, lid, title):
 
 
 def mcq(order, text, options, correct, multi=False, topics=None):
-    q = {"question_type": "MCQ_MULTIPLE" if multi else "MCQ_SINGLE", "content": text, "points_awarded": 1, "points_deducted": 0,
-         "order_index": order, "options": [{"content": o, "is_correct": i in correct, "order_index": i + 1} for i, o in enumerate(options)]}
+    q = {
+        "question_type": "MCQ_MULTIPLE" if multi else "MCQ_SINGLE",
+        "content": text,
+        "points_awarded": 1,
+        "points_deducted": 0,
+        "order_index": order,
+        "options": [{"content": o, "is_correct": i in correct, "order_index": i + 1} for i, o in enumerate(options)],
+    }
     if topics:
         q["skill_topic_ids"] = topics
     return q
@@ -245,10 +399,20 @@ def mcq(order, text, options, correct, multi=False, topics=None):
 def ensure_quiz(tok, cid, lid, title, order, questions, publish, settings=None):
     """HIDDEN draft first (empty), questions via the question API, then optional publish."""
     act = find_activity(tok, cid, lid, title)
-    cfg = {"time_limit_minutes": 30, "attempts_allowed": 3, "grading_method": "HIGHEST", "opening_time": None, "deadline": future(), "required_score": 50, **(settings or {})}
+    cfg = {
+        "time_limit_minutes": 30,
+        "attempts_allowed": 3,
+        "grading_method": "HIGHEST",
+        "opening_time": None,
+        "deadline": future(),
+        "required_score": 50,
+        **(settings or {}),
+    }
     if not act:
-        act = http("POST", f"{LMS}/lessons/{lid}/activities", tok,
-                   {"activity_type": "QUIZ", "title": title, "description": title, "sequence_order": order, "status": "HIDDEN", "quiz": cfg})[1]
+        act = http(
+            "POST", f"{LMS}/lessons/{lid}/activities", tok,
+            {"activity_type": "QUIZ", "title": title, "description": title, "sequence_order": order, "status": "HIDDEN", "quiz": cfg},
+        )[1]
         aid = act["activity_id"]
         for q in questions:
             http("POST", f"{LMS}/activities/{aid}/questions", tok, q)
@@ -264,7 +428,13 @@ def join(tok, cid, policy):
 
 def rejected_count(cid):
     """Rejected memberships are not listed by the tutor API, so idempotency reads the LMS table."""
-    return int(psql("lms-db", f"SELECT count(*) FROM class_member WHERE class_id='{cid}' AND status NOT IN ('ACTIVE','PENDING');") or 0)
+    return int(
+        psql(
+            "lms-db",
+            "SELECT count(*) FROM class_member WHERE class_id = :'cid'::uuid AND status NOT IN ('ACTIVE','PENDING');",
+            {"cid": cid},
+        ) or 0
+    )
 
 
 def quiz_id(tok, aid):
@@ -346,16 +516,23 @@ def seed(ids):
     for m in pending_s2():                              # student2 ends REJECTED, student4 stays PENDING
         http("POST", f"{LMS}/classes/{web}/members/{m['class_member_id']}/reject", t["tutor2"])
 
-    print("== quiz attempts")
+    print("== quiz attempts & lesson completions (FE-9 CLASS_OUTLINE recommendation readiness)")
     qid = quiz_id(t1, quiz_a)
-    attempt(t["student1"], t1, ids["student1"], qid, [0, [0, 2], 2])    # all correct
-    attempt(t["student2"], t1, ids["student2"], qid, [1, [1], 0])       # all wrong -> weak skills for recommendations
+    attempt(t["student1"], t1, ids["student1"], qid, [0, [0, 2], 2])    # all correct -> NORMAL_SEQUENCE (Quiz 2)
+    attempt(t["student2"], t1, ids["student2"], qid, [1, [1], 0])       # all wrong -> ADDITIONAL_PRACTICE (Quiz 1, WEAK)
+    # Per FE-9 contract, RecommendedActivityCard renders when resume_target is CLASS_OUTLINE
+    # (all eligible lessons completed). Mark all 3 lessons complete via legitimate API calls.
+    for student_key in ("student1", "student2"):
+        for lid in (l11, l12, l21):
+            http("PUT", f"{LMS}/classes/{java}/lessons/{lid}/completion", t[student_key])
 
     print("== assignment")
     if not find_activity(t1, java, l12, "Assignment 1 - Loops"):
-        http("POST", f"{LMS}/lessons/{l12}/activities", t1, {"activity_type": "ASSIGNMENT", "title": "Assignment 1 - Loops", "description": "Write loops.",
-             "sequence_order": 20, "status": "PUBLISHED",
-             "assignment": {"opening_time": None, "deadline": future(), "allow_late": True, "allowed_file_types": ["pdf"], "max_file_size_mb": 10}})
+        http("POST", f"{LMS}/lessons/{l12}/activities", t1, {
+            "activity_type": "ASSIGNMENT", "title": "Assignment 1 - Loops", "description": "Write loops.",
+            "sequence_order": 20, "status": "PUBLISHED",
+            "assignment": {"opening_time": None, "deadline": future(), "allow_late": True, "allowed_file_types": ["pdf"], "max_file_size_mb": 10},
+        })
     act = find_activity(t1, java, l12, "Assignment 1 - Loops")
     asg = http("GET", f"{LMS}/activities/{act['activity_id']}/assignment", t1)[1]
     aid = asg["assignment_id"]
@@ -393,12 +570,64 @@ def seed(ids):
     print("seed complete")
 
 
+def capture_demo_fingerprint():
+    """Return canonical business-value snapshot of DEMO101/FRESH201/ARCH001 (beyond row counts)."""
+    t1, _ = login("tutor1")
+    adm, _ = login("admin1")
+    s1, u1 = login("student1")
+    s2, u2 = login("student2")
+    _, pg = http("GET", f"{LMS}/tutor/classes?size=100", t1)
+    classes = {c["class_code"]: {"title": c["title"], "status": c["status"]} for c in items(pg) if c["class_code"] in ("DEMO101", "ARCH001")}
+    cid = [c["class_id"] for c in items(pg) if c["class_code"] == "DEMO101"][0]
+    o = outline(t1, cid)
+    acts = {a["title"]: a["activity_id"] for ch in o["chapters"] for l in ch["lessons"] for a in l.get("activities", [])}
+    q1 = http("GET", f"{LMS}/activities/{acts['Quiz 1 - Types (published, has attempts)']}/quiz", t1)[1]
+    q1_atts = items(http("GET", f"{LMS}/quizzes/{q1['quiz_id']}/attempts", t1)[1])
+    scores = {}
+    for a in q1_atts:
+        if u1 in json.dumps(a):
+            scores["student1"] = float(a["score"])
+        elif u2 in json.dumps(a):
+            scores["student2"] = float(a["score"])
+    asg = http("GET", f"{LMS}/activities/{acts['Assignment 1 - Loops']}/assignment", t1)[1]
+    subs = items(http("GET", f"{LMS}/assignments/{asg['assignment_id']}/submissions", t1)[1])
+    sub_state = {}
+    for s in subs:
+        who = "student1" if (s.get("student_id") or s.get("user_id")) == u1 else ("student2" if (s.get("student_id") or s.get("user_id")) == u2 else None)
+        if who:
+            sub_state[who] = {"status": s.get("status"), "score": None if s.get("score") is None else float(s["score"]), "feedback": s.get("feedback")}
+    rec1 = http("GET", f"{LMS}/classes/{cid}/recommended-activities", s1)[1]
+    rec2 = http("GET", f"{LMS}/classes/{cid}/recommended-activities", s2)[1]
+    prog1 = http("GET", f"{LMS}/classes/{cid}/progress", s1)[1]
+    prog2 = http("GET", f"{LMS}/classes/{cid}/progress", s2)[1]
+    users_page = items(http("GET", f"{LMS}/admin/users?size=100", adm)[1])
+    user_roles = {u["email"]: {"role": u["lms_role"], "status": u["access_status"]} for u in users_page if u["email"].endswith("@" + DOMAIN)}
+    reports = sorted((r.get("reason"), r.get("status")) for r in items(http("GET", f"{LMS}/admin/content-reports?size=50", adm)[1]))
+    return {
+        "classes": classes,
+        "quiz1_scores": scores,
+        "assignment1_submissions": sub_state,
+        "student1_resume_type": prog1.get("resume_target", {}).get("target_type"),
+        "student2_resume_type": prog2.get("resume_target", {}).get("target_type"),
+        "student1_recommendation": rec1.get("recommendation"),
+        "student2_recommendation": rec2.get("recommendation"),
+        "demo_users": user_roles,
+        "content_reports": reports,
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--confirm-demo-seed", action="store_true", help="required: acknowledges this writes DEMO data")
+    ap.add_argument("--allow-non-local-demo", action="store_true", help="allow non-localhost PUBLIC_ORIGIN (still enforces JWKS & non-demo user checks)")
+    ap.add_argument("--fingerprint", action="store_true", help="read-only: print canonical JSON of persisted demo business values")
     a = ap.parse_args()
+    if a.fingerprint:
+        print(json.dumps(capture_demo_fingerprint(), sort_keys=True, indent=2))
+        return
     if not (a.confirm_demo_seed or os.environ.get("DEMO_SEED_ENABLED") == "true"):
         sys.exit("Refusing to seed: pass --confirm-demo-seed (demo environments only).")
+    verify_demo_target(allow_non_local=a.allow_non_local_demo)
     seed(provision())
 
 
