@@ -34,7 +34,7 @@ ENV LMS_FFPROBE_EXECUTABLE=/usr/bin/ffprobe \
     JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
 USER 10001:10001
 EXPOSE 8081
-# Any HTTP response (including 401 from the secured API) proves the servlet is serving; 000 means down.
+# Secured /api/v1/classes returns HTTP 401 when Spring Security is serving; 5xx or transport errors fail healthcheck.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=10 \
-  CMD test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/api/v1/classes)" != "000" || exit 1
+  CMD code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/api/v1/classes)" && [ "$code" = "401" ] || exit 1
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

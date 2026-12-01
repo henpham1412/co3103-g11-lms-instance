@@ -8,3 +8,7 @@ var
 *.md
 !README.md
 docs
+secrets
+scripts
+verify-e2e-last.json
+*.log
