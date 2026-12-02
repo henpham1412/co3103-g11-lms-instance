@@ -27,6 +27,9 @@ public class ClassThumbnailService {
         if (!target.getTutorId().equals(tutorId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "FORBIDDEN");
         }
+        if (target.getStatus() == Class.ClassStatus.ARCHIVED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "CLASS_ARCHIVED");
+        }
 
         ClassThumbnailStorageService.StoredThumbnail stored = storageService.store(file);
         target.setThumbnailUrl(stored.url());

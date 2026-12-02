@@ -74,7 +74,7 @@ public class QuizService {
         locks.lockActivity(activityId);
         Quiz quiz = quizRepository.findLockedByActivity_ActivityId(activityId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "QUIZ_NOT_FOUND"));
-        accessService.requireOwningTutor(quiz.getActivity(), userId);
+        accessService.requireOwningTutorForWrite(quiz.getActivity(), userId);
         validateUpdate(request, quiz);
 
         if (request.isTimeLimitMinutesProvided()) quiz.setTimeLimitMinutes(request.getTimeLimitMinutes());

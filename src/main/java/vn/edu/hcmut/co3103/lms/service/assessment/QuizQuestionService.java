@@ -73,7 +73,7 @@ public class QuizQuestionService {
         locks.lockActivity(activityId);
         Quiz quiz = quizRepository.findLockedByActivity_ActivityId(activityId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "QUIZ_NOT_FOUND"));
-        accessService.requireOwningTutor(quiz.getActivity(), userId);
+        accessService.requireOwningTutorForWrite(quiz.getActivity(), userId);
         if (attemptRepository.existsByQuiz_Id(quiz.getId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "QUESTION_EDIT_LOCKED");
         }
@@ -124,7 +124,7 @@ public class QuizQuestionService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "QUIZ_NOT_FOUND"));
         Question question = questionRepository.findById(questionId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "QUESTION_NOT_FOUND"));
-        accessService.requireOwningTutor(quiz.getActivity(), userId);
+        accessService.requireOwningTutorForWrite(quiz.getActivity(), userId);
         if (request == null || !hasAnyField(request)) throw invalidQuestion();
 
         boolean hasAttempts = attemptRepository.existsByQuiz_Id(quiz.getId());
@@ -196,7 +196,7 @@ public class QuizQuestionService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "QUIZ_NOT_FOUND"));
         Question question = questionRepository.findById(questionId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "QUESTION_NOT_FOUND"));
-        accessService.requireOwningTutor(quiz.getActivity(), userId);
+        accessService.requireOwningTutorForWrite(quiz.getActivity(), userId);
         if (attemptRepository.existsByQuiz_Id(quiz.getId())) {
             throw lockedQuestion();
         }
