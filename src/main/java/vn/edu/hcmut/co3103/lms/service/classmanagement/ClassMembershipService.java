@@ -173,20 +173,24 @@ public class ClassMembershipService {
         Class targetClass = requireClass(classId);
         ensureTutorOwnsClass(targetClass, tutorId);
 
-        if (query != null && query.length() > MAX_SEARCH_QUERY_LENGTH) {
+        if (query != null && (query.length() > MAX_SEARCH_QUERY_LENGTH || query.indexOf('\0') >= 0)) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "INVALID_QUERY_PARAMETER"
             );
         }
 
-        String normalizedQuery = query == null || query.isBlank() ? null : query.trim();
+        String normalizedQuery = query == null || query.isBlank() ? null : escapeLike(query.trim());
         return classMemberRepository.searchRoster(
                 classId,
                 status == null ? null : status.name(),
                 normalizedQuery,
                 pageable
         );
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     @Transactional(readOnly = true)

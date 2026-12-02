@@ -53,8 +53,8 @@ public interface ClassMemberRepository
             WHERE cm.class_id = :classId
               AND (:status IS NULL OR cm.status = :status)
               AND (:q IS NULL
-                   OR LOWER(u.full_name) LIKE LOWER(CONCAT('%', :q, '%'))
-                   OR LOWER(u.email) LIKE LOWER(CONCAT('%', :q, '%')))
+                   OR LOWER(u.full_name) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\'
+                   OR LOWER(u.email) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\')
             """,
             countQuery = """
                     SELECT COUNT(*)
@@ -63,8 +63,8 @@ public interface ClassMemberRepository
                     WHERE cm.class_id = :classId
                       AND (:status IS NULL OR cm.status = :status)
                       AND (:q IS NULL
-                           OR LOWER(u.full_name) LIKE LOWER(CONCAT('%', :q, '%'))
-                           OR LOWER(u.email) LIKE LOWER(CONCAT('%', :q, '%')))
+                           OR LOWER(u.full_name) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\'
+                           OR LOWER(u.email) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\')
                     """,
             nativeQuery = true
     )
