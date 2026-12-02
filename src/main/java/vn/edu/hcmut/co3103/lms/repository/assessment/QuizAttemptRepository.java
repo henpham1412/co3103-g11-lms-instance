@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import vn.edu.hcmut.co3103.lms.entity.QuizAttempt;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -19,6 +20,10 @@ public interface QuizAttemptRepository extends JpaRepository<QuizAttempt, UUID> 
     boolean existsByQuiz_Id(UUID quizId);
     List<QuizAttempt> findByQuiz_IdAndStatus(UUID quizId, String status);
     List<QuizAttempt> findByQuiz_IdAndClassMember_ClassMemberIdOrderByAttemptNumber(UUID quizId, UUID classMemberId);
+    List<QuizAttempt> findByQuiz_IdAndClassMember_ClassMemberIdInAndStatusOrderByAttemptNumber(
+            UUID quizId, Collection<UUID> classMemberIds, String status);
+    List<QuizAttempt> findByQuiz_IdInAndClassMember_StudentIdAndStatusOrderByAttemptNumber(
+            Collection<UUID> quizIds, UUID studentId, String status);
 
     @EntityGraph(attributePaths = {"classMember", "quiz", "quiz.activity"})
     List<QuizAttempt> findByClassMember_ClassMemberId(UUID classMemberId);

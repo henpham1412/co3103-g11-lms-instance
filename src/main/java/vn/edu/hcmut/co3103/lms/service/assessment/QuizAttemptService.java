@@ -1,45 +1,53 @@
 package vn.edu.hcmut.co3103.lms.service.assessment;
 
-import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
-import vn.edu.hcmut.co3103.lms.dto.response.QuizAttemptStartResponse;
+import vn.edu.hcmut.co3103.lms.domain.LmsUserAccess;
 import vn.edu.hcmut.co3103.lms.dto.request.SaveAnswerRequest;
-import vn.edu.hcmut.co3103.lms.dto.response.QuizAttemptResultResponse;
-import vn.edu.hcmut.co3103.lms.dto.response.QuizAttemptStateResponse;
 import vn.edu.hcmut.co3103.lms.dto.response.QuizAttemptListResponse;
+import vn.edu.hcmut.co3103.lms.dto.response.QuizAttemptResultResponse;
+import vn.edu.hcmut.co3103.lms.dto.response.QuizAttemptStartResponse;
+import vn.edu.hcmut.co3103.lms.dto.response.QuizAttemptStateResponse;
+import vn.edu.hcmut.co3103.lms.dto.response.StudentQuizOverviewResponse;
 import vn.edu.hcmut.co3103.lms.entity.Activity;
 import vn.edu.hcmut.co3103.lms.entity.AttemptAnswer;
 import vn.edu.hcmut.co3103.lms.entity.AttemptAnswerOption;
 import vn.edu.hcmut.co3103.lms.entity.AttemptAnswerOptionId;
+import vn.edu.hcmut.co3103.lms.entity.Class;
 import vn.edu.hcmut.co3103.lms.entity.ClassMember;
 import vn.edu.hcmut.co3103.lms.entity.Question;
 import vn.edu.hcmut.co3103.lms.entity.QuestionOption;
 import vn.edu.hcmut.co3103.lms.entity.Quiz;
 import vn.edu.hcmut.co3103.lms.entity.QuizAttempt;
+import vn.edu.hcmut.co3103.lms.repository.LmsUserAccessRepository;
+import vn.edu.hcmut.co3103.lms.repository.assessment.AttemptAnswerOptionRepository;
+import vn.edu.hcmut.co3103.lms.repository.assessment.AttemptAnswerRepository;
 import vn.edu.hcmut.co3103.lms.repository.assessment.QuestionOptionRepository;
 import vn.edu.hcmut.co3103.lms.repository.assessment.QuestionRepository;
-import vn.edu.hcmut.co3103.lms.repository.assessment.AttemptAnswerRepository;
-import vn.edu.hcmut.co3103.lms.repository.assessment.AttemptAnswerOptionRepository;
 import vn.edu.hcmut.co3103.lms.repository.assessment.QuizAttemptRepository;
 import vn.edu.hcmut.co3103.lms.repository.assessment.QuizRepository;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.math.BigDecimal;
-import java.util.List;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class QuizAttemptService {
     private final AssessmentLocks locks;
     private final QuizRepository quizRepository;
@@ -51,6 +59,46 @@ public class QuizAttemptService {
     private final QuizAttemptSubmissionService submissionService;
     private final AttemptAnswerRepository answerRepository;
     private final AttemptAnswerOptionRepository selectedOptionRepository;
+    private final LmsUserAccessRepository userAccessRepository;
+
+    public QuizAttemptService(AssessmentLocks locks,
+                              QuizRepository quizRepository,
+                              QuizAttemptRepository attemptRepository,
+                              QuestionRepository questionRepository,
+                              QuestionOptionRepository optionRepository,
+                              QuizConfigurationAccessService accessService,
+                              QuizGradingService gradingService,
+                              QuizAttemptSubmissionService submissionService,
+                              AttemptAnswerRepository answerRepository,
+                              AttemptAnswerOptionRepository selectedOptionRepository) {
+        this(locks, quizRepository, attemptRepository, questionRepository, optionRepository,
+                accessService, gradingService, submissionService, answerRepository, selectedOptionRepository, null);
+    }
+
+    @Autowired
+    public QuizAttemptService(AssessmentLocks locks,
+                              QuizRepository quizRepository,
+                              QuizAttemptRepository attemptRepository,
+                              QuestionRepository questionRepository,
+                              QuestionOptionRepository optionRepository,
+                              QuizConfigurationAccessService accessService,
+                              QuizGradingService gradingService,
+                              QuizAttemptSubmissionService submissionService,
+                              AttemptAnswerRepository answerRepository,
+                              AttemptAnswerOptionRepository selectedOptionRepository,
+                              LmsUserAccessRepository userAccessRepository) {
+        this.locks = locks;
+        this.quizRepository = quizRepository;
+        this.attemptRepository = attemptRepository;
+        this.questionRepository = questionRepository;
+        this.optionRepository = optionRepository;
+        this.accessService = accessService;
+        this.gradingService = gradingService;
+        this.submissionService = submissionService;
+        this.answerRepository = answerRepository;
+        this.selectedOptionRepository = selectedOptionRepository;
+        this.userAccessRepository = userAccessRepository;
+    }
 
     @Transactional(readOnly = true)
     public QuizAttemptListResponse listAttempts(UUID quizId, UUID tutorId, int page, int size) {
@@ -63,14 +111,176 @@ public class QuizAttemptService {
 
         Page<QuizAttempt> result = attemptRepository.findByQuiz_Id(quizId,
                 PageRequest.of(page - 1, size, Sort.by(Sort.Order.desc("startedAt"), Sort.Order.desc("id"))));
-        List<QuizAttemptListResponse.Item> items = result.getContent().stream()
-                .map(attempt -> new QuizAttemptListResponse.Item(
-                        attempt.getId(), attempt.getClassMember().getStudentId(), attempt.getAttemptNumber(),
-                        attempt.getStatus(), attempt.getStartedAt(), attempt.getSubmittedAt(),
-                        attempt.getAutoSubmitted(), attempt.getScore()))
+        List<QuizAttempt> pageAttempts = result.getContent();
+
+        Map<UUID, LmsUserAccess> usersById = loadUsersById(pageAttempts.stream()
+                .map(attempt -> attempt.getClassMember().getStudentId())
+                .collect(Collectors.toSet()));
+
+        Set<UUID> memberIds = pageAttempts.stream()
+                .map(attempt -> attempt.getClassMember().getClassMemberId())
+                .collect(Collectors.toSet());
+        Map<UUID, BigDecimal> finalScoresByMember = computeFinalScoresByMember(quiz, memberIds);
+        BigDecimal requiredScore = quiz.getRequiredScore();
+
+        List<QuizAttemptListResponse.Item> items = pageAttempts.stream()
+                .map(attempt -> {
+                    UUID studentId = attempt.getClassMember().getStudentId();
+                    LmsUserAccess user = usersById.get(studentId);
+                    boolean attemptGraded = "SUBMITTED".equals(attempt.getStatus())
+                            && attempt.getScore() != null && attempt.getGradedAt() != null;
+                    BigDecimal finalScore = attemptGraded
+                            ? finalScoresByMember.get(attempt.getClassMember().getClassMemberId())
+                            : null;
+                    Boolean passed = !attemptGraded || requiredScore == null || finalScore == null
+                            ? null : finalScore.compareTo(requiredScore) >= 0;
+                    return new QuizAttemptListResponse.Item(
+                            attempt.getId(),
+                            studentId,
+                            user != null ? user.getFullName() : null,
+                            user != null ? user.getEmail() : null,
+                            attempt.getAttemptNumber(),
+                            attempt.getStatus(),
+                            attempt.getStartedAt(),
+                            attempt.getSubmittedAt(),
+                            attempt.getAutoSubmitted(),
+                            attempt.getScore(),
+                            finalScore,
+                            requiredScore,
+                            quiz.getGradingMethod(),
+                            passed);
+                })
                 .toList();
         return new QuizAttemptListResponse(items, result.getNumber() + 1, result.getSize(),
                 result.getTotalElements(), result.getTotalPages());
+    }
+
+    @Transactional(readOnly = true)
+    public StudentQuizOverviewResponse getStudentOverview(UUID activityId, UUID studentId) {
+        Quiz quiz = quizRepository.findByActivity_ActivityId(activityId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "QUIZ_NOT_FOUND"));
+        Activity activity = quiz.getActivity();
+        var context = accessService.requireStudentReadOnlyMember(activity, studentId);
+        ClassMember member = context.member();
+        Class targetClass = context.targetClass();
+
+        List<QuizAttempt> allAttempts = attemptRepository
+                .findByQuiz_IdAndClassMember_ClassMemberIdOrderByAttemptNumber(quiz.getId(), member.getClassMemberId());
+        int attemptsUsed = allAttempts.size();
+        int attemptsAllowed = quiz.getAttemptsAllowed();
+        int attemptsRemaining = Math.max(0, attemptsAllowed - attemptsUsed);
+
+        List<QuizAttempt> submittedAttempts = allAttempts.stream()
+                .filter(attempt -> "SUBMITTED".equals(attempt.getStatus()))
+                .toList();
+        BigDecimal finalScore = QuizGradingService.calculateFinalGradeFromSubmitted(
+                quiz.getGradingMethod(), submittedAttempts);
+        BigDecimal requiredScore = quiz.getRequiredScore();
+        Boolean passed = finalScore == null || requiredScore == null
+                ? null : finalScore.compareTo(requiredScore) >= 0;
+
+        boolean hasQuestions = hasPublishedQuestions(quiz);
+        OffsetDateTime now = OffsetDateTime.now();
+
+        QuizAttempt activeAttempt = allAttempts.stream()
+                .filter(attempt -> "IN_PROGRESS".equals(attempt.getStatus()))
+                .findFirst()
+                .orElse(null);
+
+        boolean archived = targetClass.getStatus() == Class.ClassStatus.ARCHIVED;
+        String eligibilityState;
+        boolean canStartOrResume;
+        StudentQuizOverviewResponse.InProgressAttempt inProgressView = null;
+
+        if (archived) {
+            eligibilityState = "CLASS_ARCHIVED";
+            canStartOrResume = false;
+        } else {
+            var action = QuizAttemptEligibility.evaluate(
+                    new QuizAttemptEligibility.Window(
+                            quiz.getTimeLimitMinutes(), attemptsAllowed, quiz.getOpeningTime(), quiz.getDeadline()),
+                    allAttempts.stream().map(a -> new QuizAttemptEligibility.Attempt(a.getStatus(), a.getStartedAt())).toList(),
+                    activeAttempt != null || hasQuestions,
+                    now);
+            switch (action) {
+                case RESUME -> {
+                    eligibilityState = "RESUME";
+                    canStartOrResume = true;
+                    if (activeAttempt != null) {
+                        OffsetDateTime endAt = calculateEndAt(activeAttempt.getStartedAt(), quiz);
+                        long remainingSeconds = Math.max(0, Duration.between(now, endAt).getSeconds());
+                        inProgressView = new StudentQuizOverviewResponse.InProgressAttempt(
+                                activeAttempt.getId(),
+                                activeAttempt.getAttemptNumber(),
+                                activeAttempt.getStartedAt(),
+                                endAt,
+                                remainingSeconds);
+                    }
+                }
+                case START -> {
+                    eligibilityState = "AVAILABLE";
+                    canStartOrResume = true;
+                }
+                case EXPIRED_IN_PROGRESS -> {
+                    eligibilityState = "EXPIRED_IN_PROGRESS";
+                    canStartOrResume = false;
+                }
+                case ATTEMPT_LIMIT_REACHED -> {
+                    eligibilityState = "ATTEMPTS_EXHAUSTED";
+                    canStartOrResume = false;
+                }
+                case NOT_AVAILABLE -> {
+                    canStartOrResume = false;
+                    if (quiz.getOpeningTime() != null && now.isBefore(quiz.getOpeningTime())) {
+                        eligibilityState = "NOT_OPEN";
+                    } else if (quiz.getDeadline() != null && !now.isBefore(quiz.getDeadline())) {
+                        eligibilityState = "DEADLINE_PASSED";
+                    } else {
+                        eligibilityState = "UNAVAILABLE";
+                    }
+                }
+                default -> {
+                    eligibilityState = "UNAVAILABLE";
+                    canStartOrResume = false;
+                }
+            }
+        }
+
+        List<StudentQuizOverviewResponse.AttemptSummary> summaries = allAttempts.stream()
+                .sorted(Comparator.comparing(QuizAttempt::getAttemptNumber, Comparator.nullsLast(Comparator.reverseOrder())))
+                .map(attempt -> new StudentQuizOverviewResponse.AttemptSummary(
+                        attempt.getId(),
+                        attempt.getAttemptNumber(),
+                        attempt.getStatus(),
+                        attempt.getStartedAt(),
+                        attempt.getSubmittedAt(),
+                        attempt.getAutoSubmitted(),
+                        attempt.getScore(),
+                        attempt.getGradedAt()))
+                .toList();
+
+        return new StudentQuizOverviewResponse(
+                quiz.getId(),
+                activity.getActivityId(),
+                targetClass.getClassId(),
+                targetClass.getStatus().name(),
+                activity.getTitle(),
+                activity.getDescription(),
+                quiz.getTimeLimitMinutes(),
+                attemptsAllowed,
+                attemptsUsed,
+                attemptsRemaining,
+                quiz.getGradingMethod(),
+                quiz.getOpeningTime(),
+                quiz.getDeadline(),
+                requiredScore,
+                finalScore,
+                passed,
+                hasQuestions,
+                canStartOrResume,
+                eligibilityState,
+                inProgressView,
+                summaries);
     }
 
     @Transactional
@@ -211,7 +421,7 @@ public class QuizAttemptService {
 
     @Transactional(readOnly = true)
     public QuizAttemptResultResponse getResult(UUID attemptId, UUID userId) {
-        QuizAttempt attempt = findVisibleAttempt(attemptId, userId);
+        QuizAttempt attempt = findResultVisibleAttempt(attemptId, userId);
         if (!"SUBMITTED".equals(attempt.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "ATTEMPT_NOT_SUBMITTED");
         }
@@ -228,7 +438,7 @@ public class QuizAttemptService {
                 ? Math.max(0, Duration.between(now, endAt).getSeconds()) : 0;
 
         var answers = answerRepository.findByAttempt_Id(attemptId).stream()
-                .collect(java.util.stream.Collectors.toMap(
+                .collect(Collectors.toMap(
                         answer -> answer.getQuestion().getId(),
                         answer -> selectedOptionRepository.findByAnswer_Id(answer.getId()).stream()
                                 .map(link -> link.getOption().getId()).toList()));
@@ -261,14 +471,112 @@ public class QuizAttemptService {
         return attempt;
     }
 
+    private QuizAttempt findResultVisibleAttempt(UUID attemptId, UUID userId) {
+        QuizAttempt attempt = attemptRepository.findById(attemptId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ATTEMPT_NOT_FOUND"));
+        if (attempt.getClassMember().getStudentId().equals(userId)) {
+            accessService.requireStudentHistoricalAttemptAccess(attempt.getQuiz().getActivity(), userId);
+        } else {
+            accessService.requireOwningTutor(attempt.getQuiz().getActivity(), userId);
+        }
+        return attempt;
+    }
+
     private QuizAttemptResultResponse toResultResponse(QuizAttempt attempt) {
         BigDecimal requiredScore = attempt.getQuiz().getRequiredScore();
-        boolean graded = attempt.getScore() != null && attempt.getGradedAt() != null;
+        boolean graded = "SUBMITTED".equals(attempt.getStatus())
+                && attempt.getScore() != null && attempt.getGradedAt() != null;
         BigDecimal finalScore = graded ? gradingService.calculateFinalGrade(attempt) : null;
         Boolean passed = !graded || requiredScore == null || finalScore == null
                 ? null : finalScore.compareTo(requiredScore) >= 0;
-        return new QuizAttemptResultResponse(attempt.getId(), attempt.getStatus(), attempt.getAutoSubmitted(),
-                attempt.getScore(), requiredScore, passed, attempt.getSubmittedAt());
+        List<QuizAttemptResultResponse.QuestionResult> questionResults = graded
+                ? buildQuestionResults(attempt) : null;
+        return new QuizAttemptResultResponse(
+                attempt.getId(),
+                attempt.getStatus(),
+                attempt.getAutoSubmitted(),
+                attempt.getScore(),
+                requiredScore,
+                passed,
+                attempt.getSubmittedAt(),
+                finalScore,
+                attempt.getQuiz().getGradingMethod(),
+                attempt.getAttemptNumber(),
+                attempt.getStartedAt(),
+                questionResults);
+    }
+
+    private List<QuizAttemptResultResponse.QuestionResult> buildQuestionResults(QuizAttempt attempt) {
+        List<Question> questions = questionRepository.findByQuiz_IdOrderByOrderIndex(attempt.getQuiz().getId());
+        if (questions == null || questions.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> questionIds = questions.stream().map(Question::getId).toList();
+        Map<UUID, List<QuizAttemptResultResponse.OptionSummary>> optionsByQuestion = optionRepository
+                .findByQuestion_IdInOrderByQuestion_IdAscOrderIndexAsc(questionIds).stream()
+                .collect(Collectors.groupingBy(
+                        option -> option.getQuestion().getId(),
+                        Collectors.mapping(
+                                option -> new QuizAttemptResultResponse.OptionSummary(
+                                        option.getId(), option.getContent(), option.getOrderIndex()),
+                                Collectors.toList())));
+        List<AttemptAnswer> attemptAnswers = answerRepository.findByAttempt_Id(attempt.getId());
+        Map<UUID, AttemptAnswer> answerByQuestion = attemptAnswers.stream()
+                .collect(Collectors.toMap(a -> a.getQuestion().getId(), Function.identity(), (a, b) -> b));
+        Map<UUID, List<UUID>> selectedByQuestion = new HashMap<>();
+        for (AttemptAnswer answer : attemptAnswers) {
+            List<UUID> selected = selectedOptionRepository.findByAnswer_Id(answer.getId()).stream()
+                    .map(link -> link.getOption().getId())
+                    .toList();
+            selectedByQuestion.put(answer.getQuestion().getId(), selected);
+        }
+        return questions.stream()
+                .map(question -> {
+                    AttemptAnswer answer = answerByQuestion.get(question.getId());
+                    boolean correct = answer != null && Boolean.TRUE.equals(answer.getIsCorrect());
+                    BigDecimal pointsEarned = answer != null && answer.getPointsEarned() != null
+                            ? answer.getPointsEarned() : BigDecimal.ZERO;
+                    return new QuizAttemptResultResponse.QuestionResult(
+                            question.getId(),
+                            question.getOrderIndex(),
+                            question.getQuestionType(),
+                            question.getContent(),
+                            question.getPointsAwarded(),
+                            question.getPointsDeducted(),
+                            pointsEarned,
+                            correct,
+                            selectedByQuestion.getOrDefault(question.getId(), List.of()),
+                            optionsByQuestion.getOrDefault(question.getId(), List.of()));
+                })
+                .toList();
+    }
+
+    private Map<UUID, LmsUserAccess> loadUsersById(Set<UUID> studentIds) {
+        if (userAccessRepository == null || studentIds.isEmpty()) {
+            return Map.of();
+        }
+        return userAccessRepository.findAllById(studentIds).stream()
+                .collect(Collectors.toMap(LmsUserAccess::getUserId, Function.identity()));
+    }
+
+    private Map<UUID, BigDecimal> computeFinalScoresByMember(Quiz quiz, Set<UUID> memberIds) {
+        if (memberIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, List<QuizAttempt>> submittedByMember = attemptRepository
+                .findByQuiz_IdAndClassMember_ClassMemberIdInAndStatusOrderByAttemptNumber(
+                        quiz.getId(), memberIds, "SUBMITTED")
+                .stream()
+                .collect(Collectors.groupingBy(attempt -> attempt.getClassMember().getClassMemberId()));
+        Map<UUID, BigDecimal> result = new HashMap<>();
+        for (Map.Entry<UUID, List<QuizAttempt>> entry : submittedByMember.entrySet()) {
+            BigDecimal finalScore = QuizGradingService.calculateFinalGradeFromSubmitted(
+                    quiz.getGradingMethod(), entry.getValue());
+            if (finalScore != null) {
+                result.put(entry.getKey(), finalScore);
+            }
+        }
+        return result;
     }
 
     private QuizAttempt lockOwnedStudentAttempt(UUID attemptId, UUID studentId) {
