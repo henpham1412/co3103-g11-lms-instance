@@ -39,9 +39,15 @@ with open(path, encoding="utf-8") as fh:
 ' "$key" .env.docker
 }
 
-ORIGIN="${PUBLIC_ORIGIN:-$(read_env_key PUBLIC_ORIGIN)}"
+ORIGIN="${PUBLIC_ORIGIN:-$(read_env_key PUBLIC_ORIGIN | tr -d '\r')}"
 ORIGIN="${ORIGIN:-http://localhost:3000}"
 ORIGIN="${ORIGIN%/}"
+
+# Native Windows/MinGW curl cannot write to /dev/null when MSYS_NO_PATHCONV=1 is active.
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*) CURL_NULL="NUL" ;;
+  *) CURL_NULL="/dev/null" ;;
+esac
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -63,7 +69,7 @@ capture() {
   "$PYTHON" scripts/seed-demo.py --fingerprint > "$TMP/biz-$tag.json"
   curl -fsS "$ORIGIN/identity/.well-known/jwks.json" | "$PYTHON" -m json.tool --sort-keys > "$TMP/jwks-$tag.json"
   # Validate pre-existing JWT token still works against LMS
-  code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $STUDENT_TOKEN" "$ORIGIN/lms/api/v1/me/classes")
+  code=$(curl -sS -o "$CURL_NULL" -w '%{http_code}' -H "Authorization: Bearer $STUDENT_TOKEN" "$ORIGIN/lms/api/v1/me/classes")
   [ "$code" = "200" ] || { echo "FAIL [$tag]: pre-existing JWT rejected with HTTP $code" >&2; exit 1; }
   # Download material PDF and assignment submission PDF and hash them
   curl -fsS -H "Authorization: Bearer $STUDENT_TOKEN" "$ORIGIN/lms$PDF_PATH" | sha256sum | cut -d' ' -f1 > "$TMP/mat-$tag.sha256"
@@ -83,7 +89,7 @@ sd.verify_demo_target()
 '
 
 # Issue tokens BEFORE restart/recreate and discover material PDF + submission IDs
-eval "$("$PYTHON" - <<'PY'
+eval "$("$PYTHON" - <<'PY' | tr -d '\r'
 import importlib.util, shlex
 spec = importlib.util.spec_from_file_location("sd", "scripts/seed-demo.py")
 sd = importlib.util.module_from_spec(spec); spec.loader.exec_module(sd)
