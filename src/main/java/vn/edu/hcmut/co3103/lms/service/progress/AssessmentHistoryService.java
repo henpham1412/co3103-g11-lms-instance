@@ -2,6 +2,7 @@ package vn.edu.hcmut.co3103.lms.service.progress;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import vn.edu.hcmut.co3103.lms.dto.response.AssessmentHistoryItem;
@@ -30,7 +31,8 @@ public class AssessmentHistoryService {
         this.quizAttemptRepository = quizAttemptRepository;
     }
 
-    @Transactional(readOnly = true)
+    // Use one snapshot for the authorized count, page and final grades.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<AssessmentHistoryItem> getHistory(
             UUID studentId,
             UUID classId,

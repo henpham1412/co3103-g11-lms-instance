@@ -19,6 +19,17 @@ import java.util.UUID;
 @Repository
 public class AssessmentHistoryRepository {
 
+    // Archiving preserves read-only history for active members under the same visibility rules.
+    private static final String PERMITTED_HISTORY = """
+            WHERE cm.student_id = ?
+              AND cm.class_id = c.class_id
+              AND cm.status = 'ACTIVE'
+              AND ch.status = 'PUBLISHED'
+              AND l.status = 'PUBLISHED'
+              AND a.status = 'PUBLISHED'
+              AND (CAST(? AS UUID) IS NULL OR c.class_id = CAST(? AS UUID))
+            """;
+
     private static final String QUIZ_BRANCH = """
             SELECT
                 qa.attempt_id AS item_id,
@@ -54,9 +65,7 @@ public class AssessmentHistoryRepository {
             JOIN chapter ch ON ch.chapter_id = l.chapter_id
             JOIN class c ON c.class_id = ch.class_id
             JOIN class_member cm ON cm.class_member_id = qa.class_member_id
-            WHERE cm.student_id = ?
-              AND (CAST(? AS UUID) IS NULL OR c.class_id = CAST(? AS UUID))
-            """;
+            """ + PERMITTED_HISTORY;
 
     private static final String ASSIGNMENT_BRANCH = """
             SELECT
@@ -93,9 +102,7 @@ public class AssessmentHistoryRepository {
             JOIN chapter ch ON ch.chapter_id = l.chapter_id
             JOIN class c ON c.class_id = ch.class_id
             JOIN class_member cm ON cm.class_member_id = s.class_member_id
-            WHERE cm.student_id = ?
-              AND (CAST(? AS UUID) IS NULL OR c.class_id = CAST(? AS UUID))
-            """;
+            """ + PERMITTED_HISTORY;
 
     private final JdbcTemplate jdbcTemplate;
 

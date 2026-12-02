@@ -4,6 +4,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -80,7 +82,7 @@ class AssessmentStabilizationPostgresHttpTest {
     int port;
 
     UUID tutorId, student1Id, student2Id;
-    UUID classId, chapterId, lessonId;
+    UUID classId, chapterId, lessonId, otherClassId;
     UUID quizActivityId, quizId, questionId, correctOptionId, wrongOptionId;
     UUID assignmentActivityId, assignmentId;
 
@@ -91,11 +93,7 @@ class AssessmentStabilizationPostgresHttpTest {
         student1Id = seedUser("Student Ann", "ann-wb@example.test", "STUDENT");
         student2Id = seedUser("Student Ben", "ben-wb@example.test", "STUDENT");
 
-        classId = UUID.randomUUID();
-        db.update(
-                "INSERT INTO class(class_id, tutor_id, class_code, title, max_capacity, enrollment_policy, status) "
-                        + "VALUES (?, ?, ?, 'Workstream B Course', 30, 'OPEN', 'ACTIVE')",
-                classId, tutorId, "WB-" + classId.toString().substring(0, 6));
+        classId = seedClass();
         seedMember(classId, student1Id);
         seedMember(classId, student2Id);
 
@@ -165,6 +163,10 @@ class AssessmentStabilizationPostgresHttpTest {
         db.update("DELETE FROM chapter WHERE class_id = ?", classId);
         db.update("DELETE FROM class_member WHERE class_id = ?", classId);
         db.update("DELETE FROM class WHERE class_id = ?", classId);
+        if (otherClassId != null) {
+            db.update("DELETE FROM class_member WHERE class_id = ?", otherClassId);
+            db.update("DELETE FROM class WHERE class_id = ?", otherClassId);
+        }
         for (UUID id : new UUID[]{tutorId, student1Id, student2Id}) {
             if (id != null) {
                 db.update("DELETE FROM notification WHERE recipient_id = ?", id);
@@ -292,12 +294,19 @@ class AssessmentStabilizationPostgresHttpTest {
         assertThat(quizOnly.statusCode()).isEqualTo(200);
         assertThat(mapper.readTree(quizOnly.body()).get("total_items").asLong()).isEqualTo(2L);
 
-        // Student 2 sees only their own single quiz attempt (no leakage from Student 1)
-        var s2History = send("GET", "/api/v1/me/assessment-history", null, student2Id);
-        assertThat(s2History.statusCode()).isEqualTo(200);
-        JsonNode s2HistoryJson = mapper.readTree(s2History.body());
-        assertThat(s2HistoryJson.get("total_items").asLong()).isEqualTo(1L);
-        assertThat(s2HistoryJson.get("items").get(0).get("attempt_id").asText()).isEqualTo(s2Attempt.toString());
+        // A second enrolled class has no assessments and must filter out both row types.
+        otherClassId = seedClass();
+        seedMember(otherClassId, student1Id);
+        assertThat(history(student1Id, "?class_id=" + otherClassId, 0, 0).size()).isZero();
+        assertThat(history(student1Id, "?page=3&size=2", 3, 2).size()).isZero();
+
+        UUID s2Submission = uploadAssignment(student2Id, "other.txt", "Another student's solution");
+        JsonNode s2History = history(student2Id, "", 2, 1);
+        assertThat(s2History.get(0).get("submission_id").asText()).isEqualTo(s2Submission.toString());
+        assertThat(s2History.get(1).get("attempt_id").asText()).isEqualTo(s2Attempt.toString());
+        history(student1Id, "", 3, 1);
+        assertThat(send("GET", "/api/v1/quiz-attempts/" + s1Attempt2 + "/result", null, student2Id)
+                .statusCode()).isEqualTo(403);
 
         // 8. Archive class -> Student 1 can still view read-only quiz overview (with persisted scores), while attempt result enforces LMS-8 409
         db.update("UPDATE class SET status = 'ARCHIVED' WHERE class_id = ?", classId);
@@ -308,6 +317,97 @@ class AssessmentStabilizationPostgresHttpTest {
         assertThat(archivedOverviewJson.get("can_start_or_resume").asBoolean()).isFalse();
         assertThat(archivedOverviewJson.get("final_score").decimalValue()).isEqualByComparingTo("100.00");
         assertThat(send("GET", "/api/v1/quiz-attempts/" + s1Attempt2 + "/result", null, student1Id).statusCode()).isEqualTo(409);
+        JsonNode archivedHistory = history(student1Id, "?class_id=" + classId, 3, 1);
+        assertThat(archivedHistory.get(0).get("submission_id").asText()).isEqualTo(submissionId.toString());
+        assertThat(archivedHistory.get(0).get("feedback").asText()).isEqualTo("Great work!");
+        assertThat(archivedHistory.get(1).get("attempt_id").asText()).isEqualTo(s1Attempt2.toString());
+        for (JsonNode item : archivedHistory) {
+            assertThat(item.get("class_status").asText()).isEqualTo("ARCHIVED");
+        }
+        assertThat(send("GET", "/api/v1/submissions/" + submissionId + "/file", null, student1Id)
+                .statusCode()).isEqualTo(200);
+
+        // The archived read exception still requires current membership and published content.
+        db.update("UPDATE chapter SET status = 'HIDDEN' WHERE chapter_id = ?", chapterId);
+        assertThat(history(student1Id, "", 0, 0).size()).isZero();
+        db.update("UPDATE chapter SET status = 'PUBLISHED' WHERE chapter_id = ?", chapterId);
+        db.update("UPDATE class_member SET status = 'INACTIVE' WHERE class_id = ? AND student_id = ?", classId, student1Id);
+        assertThat(history(student1Id, "", 0, 0).size()).isZero();
+    }
+
+    @Test
+    void historyRequiresActiveMembershipAndRestoresOriginalRecordsAfterRejoining() throws Exception {
+        seedHistory();
+        JsonNode original = history(student1Id, "", 2, 1);
+        String classPath = "/api/v1/classes/" + classId;
+        UUID memberId = db.queryForObject(
+                "SELECT class_member_id FROM class_member WHERE class_id = ? AND student_id = ?",
+                UUID.class, classId, student1Id);
+
+        assertThat(send("DELETE", classPath + "/membership", null, student1Id).statusCode()).isEqualTo(204);
+        assertHistoryUnavailable("INACTIVE");
+
+        db.update("UPDATE class SET enrollment_policy = 'APPROVAL_REQUIRED' WHERE class_id = ?", classId);
+        assertThat(send("POST", classPath + "/join-requests", null, student1Id).statusCode()).isEqualTo(200);
+        assertHistoryUnavailable("PENDING");
+
+        String memberPath = classPath + "/members/" + memberId;
+        assertThat(send("POST", memberPath + "/reject", null, tutorId).statusCode()).isEqualTo(200);
+        assertHistoryUnavailable("REJECTED");
+
+        assertThat(send("POST", classPath + "/join-requests", null, student1Id).statusCode()).isEqualTo(200);
+        assertThat(send("POST", memberPath + "/approve", null, tutorId).statusCode()).isEqualTo(200);
+        assertThat(history(student1Id, "", 2, 1)).isEqualTo(original);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"chapter", "lesson", "quiz activity", "assignment activity"})
+    void historyFollowsVisibilityAtEachLevelAndRestoresRecordsAfterPublishing(String level) throws Exception {
+        seedHistory();
+        JsonNode original = history(student1Id, "?class_id=" + classId, 2, 1);
+        String resource = switch (level) {
+            case "chapter" -> "/chapters/" + chapterId;
+            case "lesson" -> "/lessons/" + lessonId;
+            case "quiz activity" -> "/activities/" + quizActivityId;
+            case "assignment activity" -> "/activities/" + assignmentActivityId;
+            default -> throw new AssertionError(level);
+        };
+        assertThat(send("PATCH", "/api/v1" + resource, "{\"status\":\"HIDDEN\"}", tutorId).statusCode()).isEqualTo(200);
+
+        int quizzes = level.equals("assignment activity") ? 1 : 0;
+        int assignments = level.equals("quiz activity") ? 1 : 0;
+        JsonNode combined = history(student1Id, "?size=1", quizzes + assignments, quizzes + assignments);
+        assertThat(combined.size()).isEqualTo(quizzes + assignments);
+        if (quizzes + assignments > 0) {
+            assertThat(combined.get(0).get("type").asText()).isEqualTo(quizzes == 1 ? "QUIZ" : "ASSIGNMENT");
+        }
+        assertThat(history(student1Id, "?type=QUIZ", quizzes, quizzes).size()).isEqualTo(quizzes);
+        assertThat(history(student1Id, "?type=ASSIGNMENT", assignments, assignments).size()).isEqualTo(assignments);
+
+        assertThat(send("PATCH", "/api/v1" + resource, "{\"status\":\"PUBLISHED\"}", tutorId).statusCode()).isEqualTo(200);
+        assertThat(history(student1Id, "?class_id=" + classId, 2, 1)).isEqualTo(original);
+    }
+
+    private void seedHistory() throws Exception {
+        startAnswerAndSubmit(student1Id, correctOptionId);
+        uploadAssignment(student1Id, "retained.txt", "Retained solution");
+    }
+
+    private void assertHistoryUnavailable(String membershipStatus) throws Exception {
+        assertThat(db.queryForObject("SELECT status FROM class_member WHERE class_id = ? AND student_id = ?",
+                String.class, classId, student1Id)).isEqualTo(membershipStatus);
+        assertThat(history(student1Id, "", 0, 0).size()).isZero();
+        assertThat(history(student1Id, "?class_id=" + classId + "&type=QUIZ", 0, 0).size()).isZero();
+        assertThat(history(student1Id, "?class_id=" + classId + "&type=ASSIGNMENT", 0, 0).size()).isZero();
+    }
+
+    private JsonNode history(UUID studentId, String query, long totalItems, int totalPages) throws Exception {
+        var response = send("GET", "/api/v1/me/assessment-history" + query, null, studentId);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        JsonNode page = mapper.readTree(response.body());
+        assertThat(page.get("total_items").asLong()).isEqualTo(totalItems);
+        assertThat(page.get("total_pages").asInt()).isEqualTo(totalPages);
+        return page.get("items");
     }
 
     private UUID startAnswerAndSubmit(UUID studentId, UUID optionId) throws Exception {
@@ -348,6 +448,15 @@ class AssessmentStabilizationPostgresHttpTest {
         db.update(
                 "INSERT INTO lms_user_access(user_id, full_name, email, lms_role, access_status) VALUES (?, ?, ?, ?, 'ACTIVE')",
                 id, name, email, role);
+        return id;
+    }
+
+    private UUID seedClass() {
+        UUID id = UUID.randomUUID();
+        db.update(
+                "INSERT INTO class(class_id, tutor_id, class_code, title, max_capacity, enrollment_policy, status) "
+                        + "VALUES (?, ?, ?, 'Workstream B Course', 30, 'OPEN', 'ACTIVE')",
+                id, tutorId, "WB-" + id.toString().substring(0, 6));
         return id;
     }
 
