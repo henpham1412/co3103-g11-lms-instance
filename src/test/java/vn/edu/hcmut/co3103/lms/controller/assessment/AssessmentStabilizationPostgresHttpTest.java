@@ -299,13 +299,15 @@ class AssessmentStabilizationPostgresHttpTest {
         assertThat(s2HistoryJson.get("total_items").asLong()).isEqualTo(1L);
         assertThat(s2HistoryJson.get("items").get(0).get("attempt_id").asText()).isEqualTo(s2Attempt.toString());
 
-        // 8. Archive class -> Student 1 can still view read-only quiz overview & historical submitted quiz result
+        // 8. Archive class -> Student 1 can still view read-only quiz overview (with persisted scores), while attempt result enforces LMS-8 409
         db.update("UPDATE class SET status = 'ARCHIVED' WHERE class_id = ?", classId);
         var archivedOverview = send("GET", "/api/v1/activities/" + quizActivityId + "/quiz/overview", null, student1Id);
         assertThat(archivedOverview.statusCode()).isEqualTo(200);
-        assertThat(mapper.readTree(archivedOverview.body()).get("eligibility_state").asText()).isEqualTo("CLASS_ARCHIVED");
-        assertThat(mapper.readTree(archivedOverview.body()).get("can_start_or_resume").asBoolean()).isFalse();
-        assertThat(send("GET", "/api/v1/quiz-attempts/" + s1Attempt2 + "/result", null, student1Id).statusCode()).isEqualTo(200);
+        JsonNode archivedOverviewJson = mapper.readTree(archivedOverview.body());
+        assertThat(archivedOverviewJson.get("eligibility_state").asText()).isEqualTo("CLASS_ARCHIVED");
+        assertThat(archivedOverviewJson.get("can_start_or_resume").asBoolean()).isFalse();
+        assertThat(archivedOverviewJson.get("final_score").decimalValue()).isEqualByComparingTo("100.00");
+        assertThat(send("GET", "/api/v1/quiz-attempts/" + s1Attempt2 + "/result", null, student1Id).statusCode()).isEqualTo(409);
     }
 
     private UUID startAnswerAndSubmit(UUID studentId, UUID optionId) throws Exception {

@@ -6,6 +6,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -68,6 +69,7 @@ public class ContentReportService {
     private final LmsUserAccessRepository userAccessRepository;
     private final LessonRepository lessonRepository;
     private final ChapterRepository chapterRepository;
+    private final JdbcTemplate jdbcTemplate;
 
     public ContentReportService(ContentReportRepository contentReportRepository,
                                 DiscussionRepository discussionRepository,
@@ -77,7 +79,7 @@ public class ContentReportService {
                                 AuditLogRepository auditLogs, EntityManager entityManager,
                                 ModerationTargetReader targetReader) {
         this(contentReportRepository, discussionRepository, materialRepository, discussionService,
-                chapterService, classRepository, auditLogs, entityManager, targetReader, null, null, null);
+                chapterService, classRepository, auditLogs, entityManager, targetReader, null, null, null, null);
     }
 
     @Autowired
@@ -90,7 +92,8 @@ public class ContentReportService {
                                 ModerationTargetReader targetReader,
                                 LmsUserAccessRepository userAccessRepository,
                                 LessonRepository lessonRepository,
-                                ChapterRepository chapterRepository) {
+                                ChapterRepository chapterRepository,
+                                @Autowired(required = false) JdbcTemplate jdbcTemplate) {
         this.contentReportRepository = contentReportRepository;
         this.discussionRepository = discussionRepository;
         this.materialRepository = materialRepository;
@@ -103,6 +106,7 @@ public class ContentReportService {
         this.userAccessRepository = userAccessRepository;
         this.lessonRepository = lessonRepository;
         this.chapterRepository = chapterRepository;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Transactional
@@ -170,53 +174,163 @@ public class ContentReportService {
             if (report.getReviewedBy() != null) userIds.add(report.getReviewedBy());
         }
 
-        Map<UUID, Discussion> discussionsById = discussionIds.isEmpty()
-                ? Map.of()
-                : discussionRepository.findAllById(discussionIds).stream()
-                        .collect(Collectors.toMap(Discussion::getDiscussionId, Function.identity()));
-        Map<UUID, Material> materialsById = materialIds.isEmpty()
-                ? Map.of()
-                : materialRepository.findAllById(materialIds).stream()
-                        .collect(Collectors.toMap(Material::getMaterialId, Function.identity()));
-
-        Map<UUID, UUID> classIdByMaterialId = resolveMaterialClassIds(materialsById);
-
-        Set<UUID> classIds = new HashSet<>();
-        discussionsById.values().forEach(d -> { if (d.getClassId() != null) classIds.add(d.getClassId()); });
-        classIdByMaterialId.values().forEach(cid -> { if (cid != null) classIds.add(cid); });
-        Map<UUID, Class> classesById = classIds.isEmpty()
-                ? Map.of()
-                : classRepository.findAllById(classIds).stream()
-                        .collect(Collectors.toMap(Class::getClassId, Function.identity()));
-
-        Map<UUID, LmsUserAccess> usersById = loadUsersById(userIds);
+        Map<UUID, TargetSummary> discussionSummaries = loadDiscussionSummaries(discussionIds);
+        Map<UUID, TargetSummary> materialSummaries = loadMaterialSummaries(materialIds);
+        Map<UUID, UserLabel> usersById = loadUserLabels(userIds);
 
         List<AdminContentReportResponse> items = content.stream().map(report -> {
-            boolean targetAvailable;
-            String targetTitle = null;
-            UUID targetClassId = null;
-            if (report.getContentType() == ContentReport.ContentType.DISCUSSION) {
-                Discussion d = discussionsById.get(report.getContentId());
-                targetAvailable = d != null;
-                if (d != null) {
-                    targetTitle = d.getTitle() != null && !d.getTitle().isBlank()
-                            ? d.getTitle() : truncateSnippet(d.getContent());
-                    targetClassId = d.getClassId();
-                }
-            } else {
-                Material m = materialsById.get(report.getContentId());
-                targetAvailable = m != null;
-                if (m != null) {
-                    targetTitle = m.getTitle();
-                    targetClassId = classIdByMaterialId.get(m.getMaterialId());
-                }
-            }
-            Class targetClass = targetClassId == null ? null : classesById.get(targetClassId);
-            return buildAdminResponse(report, targetAvailable, null, targetTitle, targetClassId,
-                    targetClass == null ? null : targetClass.getTitle(), usersById);
+            TargetSummary summary = report.getContentType() == ContentReport.ContentType.DISCUSSION
+                    ? discussionSummaries.get(report.getContentId())
+                    : materialSummaries.get(report.getContentId());
+            boolean targetAvailable = summary != null;
+            return buildAdminResponseFromLabels(
+                    report,
+                    targetAvailable,
+                    null,
+                    summary == null ? null : summary.title(),
+                    summary == null ? null : summary.classId(),
+                    summary == null ? null : summary.classTitle(),
+                    usersById);
         }).toList();
 
         return new PageResponse<>(items, page, size, reports.getTotalElements(), reports.getTotalPages());
+    }
+
+    private record TargetSummary(String title, UUID classId, String classTitle) {}
+
+    private record UserLabel(String fullName, String email) {}
+
+    private Map<UUID, TargetSummary> loadDiscussionSummaries(List<UUID> discussionIds) {
+        if (discussionIds.isEmpty()) return Map.of();
+        if (jdbcTemplate != null) {
+            Map<UUID, TargetSummary> map = new HashMap<>();
+            jdbcTemplate.query(
+                    """
+                    SELECT d.discussion_id, d.title, d.content, d.class_id, c.title AS class_title
+                    FROM discussion d
+                    LEFT JOIN class c ON c.class_id = d.class_id
+                    WHERE d.discussion_id = ANY(?)
+                    """,
+                    ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", discussionIds.toArray(UUID[]::new))),
+                    rs -> {
+                        UUID id = rs.getObject("discussion_id", UUID.class);
+                        String title = rs.getString("title");
+                        String body = rs.getString("content");
+                        String displayTitle = title != null && !title.isBlank() ? title : truncateSnippet(body);
+                        UUID classId = rs.getObject("class_id", UUID.class);
+                        String classTitle = rs.getString("class_title");
+                        map.put(id, new TargetSummary(displayTitle, classId, classTitle));
+                    });
+            return map;
+        }
+        Map<UUID, Discussion> discussionsById = discussionRepository.findAllById(discussionIds).stream()
+                .collect(Collectors.toMap(Discussion::getDiscussionId, Function.identity()));
+        Set<UUID> classIds = discussionsById.values().stream()
+                .map(Discussion::getClassId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<UUID, Class> classesById = classIds.isEmpty() ? Map.of()
+                : classRepository.findAllById(classIds).stream()
+                        .collect(Collectors.toMap(Class::getClassId, Function.identity()));
+        Map<UUID, TargetSummary> map = new HashMap<>();
+        discussionsById.forEach((id, d) -> {
+            String displayTitle = d.getTitle() != null && !d.getTitle().isBlank()
+                    ? d.getTitle() : truncateSnippet(d.getContent());
+            Class targetClass = d.getClassId() == null ? null : classesById.get(d.getClassId());
+            map.put(id, new TargetSummary(displayTitle, d.getClassId(),
+                    targetClass == null ? null : targetClass.getTitle()));
+        });
+        return map;
+    }
+
+    private Map<UUID, TargetSummary> loadMaterialSummaries(List<UUID> materialIds) {
+        if (materialIds.isEmpty()) return Map.of();
+        if (jdbcTemplate != null) {
+            Map<UUID, TargetSummary> map = new HashMap<>();
+            jdbcTemplate.query(
+                    """
+                    SELECT m.material_id, m.title, ch.class_id, c.title AS class_title
+                    FROM material m
+                    LEFT JOIN lesson l ON l.lesson_id = m.lesson_id
+                    LEFT JOIN chapter ch ON ch.chapter_id = l.chapter_id
+                    LEFT JOIN class c ON c.class_id = ch.class_id
+                    WHERE m.material_id = ANY(?)
+                    """,
+                    ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", materialIds.toArray(UUID[]::new))),
+                    rs -> {
+                        UUID id = rs.getObject("material_id", UUID.class);
+                        String title = rs.getString("title");
+                        UUID classId = rs.getObject("class_id", UUID.class);
+                        String classTitle = rs.getString("class_title");
+                        map.put(id, new TargetSummary(title, classId, classTitle));
+                    });
+            return map;
+        }
+        Map<UUID, Material> materialsById = materialRepository.findAllById(materialIds).stream()
+                .collect(Collectors.toMap(Material::getMaterialId, Function.identity()));
+        Map<UUID, UUID> classIdByMaterialId = resolveMaterialClassIds(materialsById);
+        Set<UUID> classIds = classIdByMaterialId.values().stream()
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<UUID, Class> classesById = classIds.isEmpty() ? Map.of()
+                : classRepository.findAllById(classIds).stream()
+                        .collect(Collectors.toMap(Class::getClassId, Function.identity()));
+        Map<UUID, TargetSummary> map = new HashMap<>();
+        materialsById.forEach((id, m) -> {
+            UUID classId = classIdByMaterialId.get(id);
+            Class targetClass = classId == null ? null : classesById.get(classId);
+            map.put(id, new TargetSummary(m.getTitle(), classId,
+                    targetClass == null ? null : targetClass.getTitle()));
+        });
+        return map;
+    }
+
+    private Map<UUID, UserLabel> loadUserLabels(Set<UUID> userIds) {
+        if (userIds.isEmpty()) return Map.of();
+        if (jdbcTemplate != null) {
+            Map<UUID, UserLabel> map = new HashMap<>();
+            jdbcTemplate.query(
+                    "SELECT user_id, full_name, email FROM lms_user_access WHERE user_id = ANY(?)",
+                    ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", userIds.toArray(UUID[]::new))),
+                    rs -> {
+                        map.put(
+                                rs.getObject("user_id", UUID.class),
+                                new UserLabel(rs.getString("full_name"), rs.getString("email")));
+                    });
+            return map;
+        }
+        Map<UUID, UserLabel> map = new HashMap<>();
+        loadUsersById(userIds).forEach((id, u) -> map.put(id, new UserLabel(u.getFullName(), u.getEmail())));
+        return map;
+    }
+
+    private AdminContentReportResponse buildAdminResponseFromLabels(ContentReport report,
+                                                                    boolean targetAvailable,
+                                                                    ModerationTargetResponse target,
+                                                                    String targetTitle,
+                                                                    UUID classId,
+                                                                    String classTitle,
+                                                                    Map<UUID, UserLabel> usersById) {
+        UserLabel reporter = report.getReporterId() == null ? null : usersById.get(report.getReporterId());
+        UserLabel reviewer = report.getReviewedBy() == null ? null : usersById.get(report.getReviewedBy());
+        return new AdminContentReportResponse(
+                report.getReportId(),
+                report.getReporterId(),
+                reporter == null ? null : reporter.fullName(),
+                reporter == null ? null : reporter.email(),
+                report.getContentType(),
+                report.getContentId(),
+                targetTitle,
+                classId,
+                classTitle,
+                report.getReason(),
+                report.getDescription(),
+                report.getStatus(),
+                report.getReviewedBy(),
+                reviewer == null ? null : reviewer.fullName(),
+                reviewer == null ? null : reviewer.email(),
+                report.getReviewedAt(),
+                report.getCreatedAt(),
+                targetAvailable,
+                target
+        );
     }
 
     @Transactional(readOnly = true)

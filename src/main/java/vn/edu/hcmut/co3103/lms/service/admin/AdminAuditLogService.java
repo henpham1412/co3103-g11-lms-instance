@@ -122,8 +122,8 @@ public class AdminAuditLogService {
         String entityLabel = null;
         if ("LmsUserAccess".equals(entry.getEntityType()) && entry.getEntityId() != null) {
             LmsUserAccess targetUser = usersById.get(entry.getEntityId());
-            if (targetUser != null) {
-                entityLabel = targetUser.getFullName() + " (" + targetUser.getEmail() + ")";
+            if (targetUser != null && targetUser.getFullName() != null && !targetUser.getFullName().isBlank()) {
+                entityLabel = targetUser.getFullName();
             }
         } else if ("ContentReport".equals(entry.getEntityType()) && entry.getEntityId() != null) {
             ContentReport report = reportsById.get(entry.getEntityId());
@@ -136,7 +136,6 @@ public class AdminAuditLogService {
                 entry.getAuditLogId(),
                 entry.getActorId(),
                 actor == null ? null : actor.getFullName(),
-                actor == null ? null : actor.getEmail(),
                 entry.getAction(),
                 entry.getEntityType(),
                 entry.getEntityId(),

@@ -421,7 +421,7 @@ public class QuizAttemptService {
 
     @Transactional(readOnly = true)
     public QuizAttemptResultResponse getResult(UUID attemptId, UUID userId) {
-        QuizAttempt attempt = findResultVisibleAttempt(attemptId, userId);
+        QuizAttempt attempt = findVisibleAttempt(attemptId, userId);
         if (!"SUBMITTED".equals(attempt.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "ATTEMPT_NOT_SUBMITTED");
         }
@@ -465,17 +465,6 @@ public class QuizAttemptService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ATTEMPT_NOT_FOUND"));
         if (attempt.getClassMember().getStudentId().equals(userId)) {
             accessService.requireEligibleStudent(attempt.getQuiz().getActivity(), userId);
-        } else {
-            accessService.requireOwningTutor(attempt.getQuiz().getActivity(), userId);
-        }
-        return attempt;
-    }
-
-    private QuizAttempt findResultVisibleAttempt(UUID attemptId, UUID userId) {
-        QuizAttempt attempt = attemptRepository.findById(attemptId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ATTEMPT_NOT_FOUND"));
-        if (attempt.getClassMember().getStudentId().equals(userId)) {
-            accessService.requireStudentHistoricalAttemptAccess(attempt.getQuiz().getActivity(), userId);
         } else {
             accessService.requireOwningTutor(attempt.getQuiz().getActivity(), userId);
         }

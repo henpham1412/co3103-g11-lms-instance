@@ -16,7 +16,6 @@ public record AuditLogResponse(
         @JsonProperty("audit_log_id") UUID auditLogId,
         @JsonProperty("actor_id") UUID actorId,
         @JsonProperty("actor_name") String actorName,
-        @JsonProperty("actor_email") String actorEmail,
         String action,
         @JsonProperty("entity_type") String entityType,
         @JsonProperty("entity_id") UUID entityId,
@@ -29,6 +28,6 @@ public record AuditLogResponse(
             UUID auditLogId, UUID actorId, String action, String entityType,
             UUID entityId, JsonNode details, Instant createdAt
     ) {
-        this(auditLogId, actorId, null, null, action, entityType, entityId, null, false, details, createdAt);
+        this(auditLogId, actorId, null, action, entityType, entityId, null, false, details, createdAt);
     }
 }

@@ -179,7 +179,7 @@ class ReadabilityPostgresHttpTest {
         assertThat(reviewRes.statusCode()).isEqualTo(200);
         assertThat(mapper.readTree(reviewRes.body()).get("reviewed_by_name").asText()).isEqualTo("Admin Ada");
 
-        // F17: Audit Log list includes actor_name, actor_email, entity_label, labels_are_current=true, and preserves UUIDs/details
+        // F17: Audit Log list includes actor_name, entity_label, labels_are_current=true, preserves UUIDs/details, and does not leak emails
         var auditRes = send("GET", "/api/v1/admin/audit-logs?actor_id=" + adminId, null, adminId);
         assertThat(auditRes.statusCode()).isEqualTo(200);
         JsonNode auditItems = mapper.readTree(auditRes.body()).get("items");
@@ -187,12 +187,12 @@ class ReadabilityPostgresHttpTest {
         JsonNode audit = auditItems.get(0);
         assertThat(audit.get("actor_id").asText()).isEqualTo(adminId.toString());
         assertThat(audit.get("actor_name").asText()).isEqualTo("Admin Ada");
-        assertThat(audit.get("actor_email").asText()).isEqualTo("admin-wc@example.test");
         assertThat(audit.get("entity_id").asText()).isEqualTo(reportId.toString());
         assertThat(audit.get("entity_label").asText()).contains("Content Report");
         assertThat(audit.get("labels_are_current").asBoolean()).isTrue();
         assertThat(audit.get("details").get("before").get("status").asText()).isEqualTo("PENDING");
         assertThat(audit.get("details").get("after").get("status").asText()).isEqualTo("RESOLVED");
+        assertThat(audit.toString()).doesNotContain("@example.test");
     }
 
     private UUID seedUser(String name, String email, String role) {
