@@ -6,3 +6,8 @@
 
 # Preserve PDF fixture bytes, including the cross-reference table's fixed-width lines.
 src/test/resources/learningcontent/*.pdf binary
+
+# Prevent Windows core.autocrlf from breaking Git Bash scripts and Docker env files.
+*.sh text eol=lf
+*.py text eol=lf
+.env.docker.example text eol=lf

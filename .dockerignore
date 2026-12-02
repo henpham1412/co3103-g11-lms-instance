@@ -1,0 +1,14 @@
+.git
+.github
+target
+var
+.env
+.env.*
+!.env.example
+*.md
+!README.md
+docs
+secrets
+scripts
+verify-e2e-last.json
+*.log
