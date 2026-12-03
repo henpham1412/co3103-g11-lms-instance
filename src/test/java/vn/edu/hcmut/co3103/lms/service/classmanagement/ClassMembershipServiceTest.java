@@ -10,8 +10,6 @@ import vn.edu.hcmut.co3103.lms.entity.ClassMember;
 import vn.edu.hcmut.co3103.lms.repository.LmsUserAccessRepository;
 import vn.edu.hcmut.co3103.lms.repository.classmanagement.ClassMemberRepository;
 import vn.edu.hcmut.co3103.lms.repository.classmanagement.ClassRepository;
-import vn.edu.hcmut.co3103.lms.repository.learningcontent.CompletionMarkRepository;
-import vn.edu.hcmut.co3103.lms.repository.learningcontent.LessonRepository;
 
 import java.util.List;
 import java.util.Optional;
@@ -29,14 +27,10 @@ class ClassMembershipServiceTest {
     private final ClassRepository classRepository = mock(ClassRepository.class);
     private final ClassMemberRepository classMemberRepository = mock(ClassMemberRepository.class);
     private final LmsUserAccessRepository userAccessRepository = mock(LmsUserAccessRepository.class);
-    private final LessonRepository lessonRepository = mock(LessonRepository.class);
-    private final CompletionMarkRepository completionMarkRepository = mock(CompletionMarkRepository.class);
     private final ClassMembershipService service = new ClassMembershipService(
             classRepository,
             classMemberRepository,
             userAccessRepository,
-            lessonRepository,
-            completionMarkRepository,
             mock(vn.edu.hcmut.co3103.lms.service.notification.NotificationEvents.class)
     );
 
@@ -419,18 +413,14 @@ class ClassMembershipServiceTest {
 
     @Test
     void listStudentClassesReturnsZeroPercentForEmptyClassAndNullForPendingMembership() {
-        Class openClass = new Class(tutorId, "CS101", "Programming", null, null, 10, Class.EnrollmentPolicy.OPEN);
-        ReflectionTestUtils.setField(openClass, "classId", classId);
-        when(classRepository.findById(classId)).thenReturn(Optional.of(openClass));
-
-        ClassMember active = membership(ClassMember.MembershipStatus.ACTIVE);
-        ClassMember pending = membership(ClassMember.MembershipStatus.PENDING);
+        var active = mock(ClassMemberRepository.StudentClassRow.class);
+        var pending = mock(ClassMemberRepository.StudentClassRow.class);
+        when(active.getMembershipStatus()).thenReturn("ACTIVE");
+        when(active.getMemberId()).thenReturn(UUID.randomUUID());
+        when(pending.getMembershipStatus()).thenReturn("PENDING");
         var pageable = org.springframework.data.domain.PageRequest.of(0, 20);
         when(classMemberRepository.findStudentClassHistory(studentId, "ACTIVE", pageable))
                 .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(active, pending), pageable, 2));
-        when(lessonRepository.findEligibleLessons(classId, vn.edu.hcmut.co3103.lms.entity.Chapter.VisibilityStatus.PUBLISHED))
-                .thenReturn(List.of());
-        when(completionMarkRepository.findByClassMemberId(active.getClassMemberId())).thenReturn(List.of());
 
         var result = service.listStudentClasses(studentId, Class.ClassStatus.ACTIVE, pageable);
 

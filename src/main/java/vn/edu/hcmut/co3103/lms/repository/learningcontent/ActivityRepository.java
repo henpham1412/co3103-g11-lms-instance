@@ -11,6 +11,17 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ActivityRepository extends JpaRepository<Activity, UUID> {
+    @Query("""
+            SELECT item FROM Activity item JOIN Lesson l ON l.lessonId = item.lessonId
+            JOIN Chapter ch ON ch.chapterId = l.chapterId
+            WHERE ch.classId = :classId AND (:tutor = true OR
+                (ch.status = vn.edu.hcmut.co3103.lms.entity.Chapter.VisibilityStatus.PUBLISHED
+                AND l.status = vn.edu.hcmut.co3103.lms.entity.Chapter.VisibilityStatus.PUBLISHED
+                AND item.status = vn.edu.hcmut.co3103.lms.entity.Chapter.VisibilityStatus.PUBLISHED))
+            ORDER BY item.sequenceOrder
+            """)
+    List<Activity> findOutlineItems(@Param("classId") UUID classId, @Param("tutor") boolean tutor);
+
     List<Activity> findByLessonIdOrderBySequenceOrderAsc(UUID lessonId);
     List<Activity> findByLessonIdAndStatusOrderBySequenceOrderAsc(UUID lessonId, Chapter.VisibilityStatus status);
     Optional<Activity> findByActivityIdAndLessonId(UUID activityId, UUID lessonId);

@@ -13,6 +13,17 @@ public interface MaterialRepository extends JpaRepository<Material, UUID> {
 
     @Query("select m.materialId from Material m where m.materialId in :ids")
     List<UUID> findExistingIds(@Param("ids") java.util.Collection<UUID> ids);
+    @Query("""
+            SELECT item FROM Material item JOIN Lesson l ON l.lessonId = item.lessonId
+            JOIN Chapter ch ON ch.chapterId = l.chapterId
+            WHERE ch.classId = :classId AND (:tutor = true OR
+                (ch.status = vn.edu.hcmut.co3103.lms.entity.Chapter.VisibilityStatus.PUBLISHED
+                AND l.status = vn.edu.hcmut.co3103.lms.entity.Chapter.VisibilityStatus.PUBLISHED
+                AND item.status = vn.edu.hcmut.co3103.lms.entity.Chapter.VisibilityStatus.PUBLISHED))
+            ORDER BY item.sequenceOrder
+            """)
+    List<Material> findOutlineItems(@Param("classId") UUID classId, @Param("tutor") boolean tutor);
+
     List<Material> findByLessonIdOrderBySequenceOrderAsc(UUID lessonId);
     List<Material> findByLessonIdAndStatusOrderBySequenceOrderAsc(UUID lessonId, Chapter.VisibilityStatus status);
     Optional<Material> findByMaterialIdAndLessonId(UUID materialId, UUID lessonId);

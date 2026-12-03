@@ -437,16 +437,19 @@ public class QuizAttemptService {
         long remainingSeconds = "IN_PROGRESS".equals(attempt.getStatus())
                 ? Math.max(0, Duration.between(now, endAt).getSeconds()) : 0;
 
-        var answers = answerRepository.findByAttempt_Id(attemptId).stream()
-                .collect(Collectors.toMap(
-                        answer -> answer.getQuestion().getId(),
-                        answer -> selectedOptionRepository.findByAnswer_Id(answer.getId()).stream()
-                                .map(link -> link.getOption().getId()).toList()));
-        List<QuizAttemptStateResponse.Question> questions = questionRepository
-                .findByQuiz_IdOrderByOrderIndex(attempt.getQuiz().getId()).stream()
+        var attemptAnswers = answerRepository.findByAttempt_Id(attemptId);
+        var selections = selectionsByAnswer(attemptAnswers);
+        var answers = attemptAnswers.stream().collect(Collectors.toMap(
+                answer -> answer.getQuestion().getId(),
+                answer -> selections.getOrDefault(answer.getId(), List.of())));
+        var quizQuestions = questionRepository.findByQuiz_IdOrderByOrderIndex(attempt.getQuiz().getId());
+        var optionsByQuestion = quizQuestions.isEmpty() ? Map.<UUID, List<QuestionOption>>of() : optionRepository
+                .findByQuestion_IdInOrderByQuestion_IdAscOrderIndexAsc(quizQuestions.stream().map(Question::getId).toList())
+                .stream().collect(Collectors.groupingBy(option -> option.getQuestion().getId()));
+        List<QuizAttemptStateResponse.Question> questions = quizQuestions.stream()
                 .map(question -> {
-                    List<QuizAttemptStateResponse.Option> options = optionRepository
-                            .findByQuestion_IdOrderByOrderIndex(question.getId()).stream()
+                    List<QuizAttemptStateResponse.Option> options = optionsByQuestion
+                            .getOrDefault(question.getId(), List.of()).stream()
                             .map(option -> new QuizAttemptStateResponse.Option(option.getId(),
                                     option.getContent(), option.getOrderIndex())).toList();
                     return new QuizAttemptStateResponse.Question(question.getId(), question.getQuestionType(),
@@ -458,6 +461,13 @@ public class QuizAttemptService {
         return new QuizAttemptStateResponse(attempt.getId(), attempt.getQuiz().getId(),
                 attempt.getAttemptNumber(), attempt.getStatus(), attempt.getStartedAt(), endAt,
                 remainingSeconds, questions);
+    }
+
+    private Map<UUID, List<UUID>> selectionsByAnswer(List<AttemptAnswer> answers) {
+        if (answers.isEmpty()) return Map.of();
+        return selectedOptionRepository.findSelectionsByAnswerIds(answers.stream().map(AttemptAnswer::getId).toList())
+                .stream().collect(Collectors.groupingBy(AttemptAnswerOptionRepository.Selection::getAnswerId,
+                        Collectors.mapping(AttemptAnswerOptionRepository.Selection::getOptionId, Collectors.toList())));
     }
 
     private QuizAttempt findVisibleAttempt(UUID attemptId, UUID userId) {
@@ -512,13 +522,7 @@ public class QuizAttemptService {
         List<AttemptAnswer> attemptAnswers = answerRepository.findByAttempt_Id(attempt.getId());
         Map<UUID, AttemptAnswer> answerByQuestion = attemptAnswers.stream()
                 .collect(Collectors.toMap(a -> a.getQuestion().getId(), Function.identity(), (a, b) -> b));
-        Map<UUID, List<UUID>> selectedByQuestion = new HashMap<>();
-        for (AttemptAnswer answer : attemptAnswers) {
-            List<UUID> selected = selectedOptionRepository.findByAnswer_Id(answer.getId()).stream()
-                    .map(link -> link.getOption().getId())
-                    .toList();
-            selectedByQuestion.put(answer.getQuestion().getId(), selected);
-        }
+        Map<UUID, List<UUID>> selections = selectionsByAnswer(attemptAnswers);
         return questions.stream()
                 .map(question -> {
                     AttemptAnswer answer = answerByQuestion.get(question.getId());
@@ -534,7 +538,7 @@ public class QuizAttemptService {
                             question.getPointsDeducted(),
                             pointsEarned,
                             correct,
-                            selectedByQuestion.getOrDefault(question.getId(), List.of()),
+                            answer == null ? List.of() : selections.getOrDefault(answer.getId(), List.of()),
                             optionsByQuestion.getOrDefault(question.getId(), List.of()));
                 })
                 .toList();

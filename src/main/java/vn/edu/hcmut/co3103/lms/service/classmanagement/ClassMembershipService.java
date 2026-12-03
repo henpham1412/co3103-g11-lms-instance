@@ -9,14 +9,8 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.edu.hcmut.co3103.lms.entity.Class;
 import vn.edu.hcmut.co3103.lms.entity.ClassMember;
 import vn.edu.hcmut.co3103.lms.entity.ClassMember.MembershipStatus;
-import vn.edu.hcmut.co3103.lms.domain.LmsUserAccess;
 import vn.edu.hcmut.co3103.lms.dto.response.StudentClassPageResponse;
-import vn.edu.hcmut.co3103.lms.entity.Chapter;
-import vn.edu.hcmut.co3103.lms.entity.CompletionMark;
-import vn.edu.hcmut.co3103.lms.entity.Lesson;
 import vn.edu.hcmut.co3103.lms.repository.LmsUserAccessRepository;
-import vn.edu.hcmut.co3103.lms.repository.learningcontent.CompletionMarkRepository;
-import vn.edu.hcmut.co3103.lms.repository.learningcontent.LessonRepository;
 import vn.edu.hcmut.co3103.lms.repository.classmanagement.ClassMemberRepository;
 import vn.edu.hcmut.co3103.lms.repository.classmanagement.ClassRepository;
 import vn.edu.hcmut.co3103.lms.service.notification.NotificationEvents;
@@ -24,7 +18,10 @@ import vn.edu.hcmut.co3103.lms.service.notification.NotificationEvents.Membershi
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class ClassMembershipService {
@@ -34,23 +31,17 @@ public class ClassMembershipService {
     private final ClassRepository classRepository;
     private final ClassMemberRepository classMemberRepository;
     private final LmsUserAccessRepository userAccessRepository;
-    private final LessonRepository lessonRepository;
-    private final CompletionMarkRepository completionMarkRepository;
     private final NotificationEvents notifications;
 
     public ClassMembershipService(
             ClassRepository classRepository,
             ClassMemberRepository classMemberRepository,
             LmsUserAccessRepository userAccessRepository,
-            LessonRepository lessonRepository,
-            CompletionMarkRepository completionMarkRepository,
             NotificationEvents notifications
     ) {
         this.classRepository = classRepository;
         this.classMemberRepository = classMemberRepository;
         this.userAccessRepository = userAccessRepository;
-        this.lessonRepository = lessonRepository;
-        this.completionMarkRepository = completionMarkRepository;
         this.notifications = notifications;
     }
 
@@ -199,57 +190,55 @@ public class ClassMembershipService {
             Class.ClassStatus classStatus,
             Pageable pageable
     ) {
-        Page<ClassMember> memberships = classMemberRepository.findStudentClassHistory(
+        Page<ClassMemberRepository.StudentClassRow> memberships = classMemberRepository.findStudentClassHistory(
                 studentId,
                 classStatus == null ? null : classStatus.name(),
                 pageable
         );
-        return memberships.map(this::toStudentClassItem);
+        if (memberships.isEmpty()) {
+            return new org.springframework.data.domain.PageImpl<>(List.of(), pageable, memberships.getTotalElements());
+        }
+
+        List<UUID> activeMembers = memberships.stream()
+                .filter(member -> MembershipStatus.ACTIVE.name().equals(member.getMembershipStatus()))
+                .map(ClassMemberRepository.StudentClassRow::getMemberId).toList();
+        List<ClassMemberRepository.ProgressCounts> counts = activeMembers.isEmpty() ? List.of()
+                : classMemberRepository.findPublishedProgressCounts(activeMembers);
+        Map<UUID, ClassMemberRepository.ProgressCounts> progress = counts.stream()
+                .collect(Collectors.toMap(ClassMemberRepository.ProgressCounts::getMemberId, Function.identity()));
+
+        return memberships.map(member -> toStudentClassItem(member, progress.get(member.getMemberId())));
     }
 
-    private StudentClassPageResponse.Item toStudentClassItem(ClassMember membership) {
-        Class targetClass = classRepository.findById(membership.getClassId()).orElseThrow();
-        LmsUserAccess tutor = userAccessRepository.findById(targetClass.getTutorId()).orElse(null);
-        StudentClassPageResponse.Tutor tutorResponse = new StudentClassPageResponse.Tutor(
-                targetClass.getTutorId(),
-                tutor == null ? null : tutor.getFullName(),
-                tutor == null ? null : tutor.getEmail()
-        );
-        StudentClassPageResponse.Progress progress = membership.getStatus() == MembershipStatus.ACTIVE
-                ? calculateProgress(membership)
+    private StudentClassPageResponse.Item toStudentClassItem(
+            ClassMemberRepository.StudentClassRow member, ClassMemberRepository.ProgressCounts counts
+    ) {
+        StudentClassPageResponse.Tutor tutor = new StudentClassPageResponse.Tutor(
+                member.getTutorId(), member.getTutorName(), member.getTutorEmail());
+        StudentClassPageResponse.Progress progress = MembershipStatus.ACTIVE.name().equals(member.getMembershipStatus())
+                ? calculateProgress(counts)
                 : null;
         return new StudentClassPageResponse.Item(
-                targetClass.getClassId(),
-                targetClass.getClassCode(),
-                targetClass.getTitle(),
-                targetClass.getDescription(),
-                targetClass.getPrerequisitesDescription(),
-                targetClass.getThumbnailUrl(),
-                targetClass.getEnrollmentPolicy().name(),
-                targetClass.getStatus().name(),
-                membership.getStatus().name(),
-                tutorResponse,
+                member.getClassId(),
+                member.getClassCode(),
+                member.getTitle(),
+                member.getDescription(),
+                member.getPrerequisitesDescription(),
+                member.getThumbnailUrl(),
+                member.getEnrollmentPolicy(),
+                member.getClassStatus(),
+                member.getMembershipStatus(),
+                tutor,
                 progress
         );
     }
 
-    private StudentClassPageResponse.Progress calculateProgress(ClassMember membership) {
-        List<Lesson> eligibleLessons = lessonRepository.findEligibleLessons(
-                membership.getClassId(), Chapter.VisibilityStatus.PUBLISHED
-        );
-        java.util.Set<UUID> eligibleIds = eligibleLessons.stream()
-                .map(Lesson::getLessonId)
-                .collect(java.util.stream.Collectors.toSet());
-        long completed = completionMarkRepository.findByClassMemberId(membership.getClassMemberId())
-                .stream()
-                .map(CompletionMark::getLessonId)
-                .filter(eligibleIds::contains)
-                .distinct()
-                .count();
-        int eligible = eligibleLessons.size();
+    private StudentClassPageResponse.Progress calculateProgress(ClassMemberRepository.ProgressCounts counts) {
+        int eligible = counts == null ? 0 : counts.getEligible();
+        int completed = counts == null ? 0 : counts.getCompleted();
         int percentage = eligible == 0 ? 0 : (int) Math.round(completed * 100.0 / eligible);
         String status = eligible > 0 && completed == eligible ? "COMPLETED" : "IN_PROGRESS";
-        return new StudentClassPageResponse.Progress((int) completed, eligible, percentage, status);
+        return new StudentClassPageResponse.Progress(completed, eligible, percentage, status);
     }
 
     @Transactional

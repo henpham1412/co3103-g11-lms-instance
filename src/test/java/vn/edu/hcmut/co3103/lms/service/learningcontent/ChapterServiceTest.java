@@ -127,10 +127,8 @@ class ChapterServiceTest {
                 ClassMember.MembershipStatus.ACTIVE)).thenReturn(true);
         when(chapterRepository.findByClassIdAndStatusOrderBySequenceOrderAsc(classId,
                 Chapter.VisibilityStatus.PUBLISHED)).thenReturn(List.of(chapter));
-        when(lessonRepository.findByChapterIdAndStatusOrderBySequenceOrderAsc(chapterId,
-                Chapter.VisibilityStatus.PUBLISHED)).thenReturn(List.of(lesson));
-        when(materialRepository.findByLessonIdAndStatusOrderBySequenceOrderAsc(lessonId,
-                Chapter.VisibilityStatus.PUBLISHED)).thenReturn(List.of(material));
+        when(lessonRepository.findOutlineItems(classId, false)).thenReturn(List.of(lesson));
+        when(materialRepository.findOutlineItems(classId, false)).thenReturn(List.of(material));
 
         var outline = service.getOutline(classId, studentId, false);
 
@@ -631,10 +629,8 @@ class ChapterServiceTest {
                 ClassMember.MembershipStatus.ACTIVE)).thenReturn(true);
         when(chapterRepository.findByClassIdAndStatusOrderBySequenceOrderAsc(classId,
                 Chapter.VisibilityStatus.PUBLISHED)).thenReturn(List.of(chapter));
-        when(lessonRepository.findByChapterIdAndStatusOrderBySequenceOrderAsc(chapterId,
-                Chapter.VisibilityStatus.PUBLISHED)).thenReturn(List.of(lesson));
-        when(activityRepository.findByLessonIdAndStatusOrderBySequenceOrderAsc(lessonId,
-                Chapter.VisibilityStatus.PUBLISHED)).thenReturn(List.of(activity));
+        when(lessonRepository.findOutlineItems(classId, false)).thenReturn(List.of(lesson));
+        when(activityRepository.findOutlineItems(classId, false)).thenReturn(List.of(activity));
 
         var outline = service.getOutline(classId, studentId, false);
 

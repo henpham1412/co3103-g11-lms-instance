@@ -144,11 +144,8 @@ class TutorAndAssessmentHistoryServiceTest {
     void tutorClassProgressReturnsZeroPercentWhenNoEligibleLessonsExist() {
         when(classMemberRepository.findByClassIdAndStatusOrderByJoinedAtAsc(classId, ClassMember.MembershipStatus.ACTIVE))
                 .thenReturn(List.of(activeMember));
-        when(lessonRepository.findEligibleLessons(classId, Chapter.VisibilityStatus.PUBLISHED))
-                .thenReturn(List.of());
-        when(completionMarkRepository.findByClassMemberId(memberId)).thenReturn(List.of());
         Instant now = Instant.parse("2026-03-10T09:00:00Z");
-        when(userAccessRepository.findById(studentId)).thenReturn(Optional.of(
+        when(userAccessRepository.findAllById(List.of(studentId))).thenReturn(List.of(
                 new LmsUserAccess(studentId, "Ada Lovelace", "ada@example.test", LmsRole.STUDENT, AccessStatus.ACTIVE, now, now, now)
         ));
 
