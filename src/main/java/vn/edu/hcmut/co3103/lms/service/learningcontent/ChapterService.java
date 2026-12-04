@@ -41,6 +41,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.function.IntSupplier;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -93,17 +94,20 @@ public class ChapterService {
         List<Chapter> chapters = tutor
                 ? chapterRepository.findByClassIdOrderBySequenceOrderAsc(classId)
                 : chapterRepository.findByClassIdAndStatusOrderBySequenceOrderAsc(classId, Chapter.VisibilityStatus.PUBLISHED);
+        var lessons = chapters.isEmpty() ? List.<Lesson>of() : lessonRepository.findOutlineItems(classId, tutor);
+        var lessonsByChapter = lessons.stream().collect(Collectors.groupingBy(Lesson::getChapterId));
+        var materialsByLesson = lessons.isEmpty() ? java.util.Map.<UUID, List<Material>>of()
+                : materialRepository.findOutlineItems(classId, tutor).stream()
+                        .collect(Collectors.groupingBy(Material::getLessonId));
+        var activitiesByLesson = lessons.isEmpty() ? java.util.Map.<UUID, List<Activity>>of()
+                : activityRepository.findOutlineItems(classId, tutor).stream()
+                        .collect(Collectors.groupingBy(Activity::getLessonId));
+
         List<ClassOutlineResponse.ChapterItem> items = chapters.stream().map(chapter -> {
-            List<Lesson> lessons = tutor
-                    ? lessonRepository.findByChapterIdOrderBySequenceOrderAsc(chapter.getChapterId())
-                    : lessonRepository.findByChapterIdAndStatusOrderBySequenceOrderAsc(chapter.getChapterId(), Chapter.VisibilityStatus.PUBLISHED);
-            List<ClassOutlineResponse.LessonItem> lessonItems = lessons.stream().map(lesson -> {
-                List<Material> materials = tutor
-                        ? materialRepository.findByLessonIdOrderBySequenceOrderAsc(lesson.getLessonId())
-                        : materialRepository.findByLessonIdAndStatusOrderBySequenceOrderAsc(lesson.getLessonId(), Chapter.VisibilityStatus.PUBLISHED);
-                List<Activity> activities = tutor
-                        ? activityRepository.findByLessonIdOrderBySequenceOrderAsc(lesson.getLessonId())
-                        : activityRepository.findByLessonIdAndStatusOrderBySequenceOrderAsc(lesson.getLessonId(), Chapter.VisibilityStatus.PUBLISHED);
+            List<ClassOutlineResponse.LessonItem> lessonItems = lessonsByChapter
+                    .getOrDefault(chapter.getChapterId(), List.of()).stream().map(lesson -> {
+                var materials = materialsByLesson.getOrDefault(lesson.getLessonId(), List.of());
+                var activities = activitiesByLesson.getOrDefault(lesson.getLessonId(), List.of());
                 return new ClassOutlineResponse.LessonItem(lesson.getLessonId(), lesson.getTitle(), lesson.getDescription(),
                         lesson.getEstimatedDuration(), lesson.getSequenceOrder(), lesson.getStatus(),
                         materials.stream().map(this::toOutlineMaterial).toList(),

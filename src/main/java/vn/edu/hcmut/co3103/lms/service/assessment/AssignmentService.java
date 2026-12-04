@@ -1,5 +1,6 @@
 package vn.edu.hcmut.co3103.lms.service.assessment;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -10,6 +11,8 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import vn.edu.hcmut.co3103.lms.domain.LmsUserAccess;
+import vn.edu.hcmut.co3103.lms.repository.LmsUserAccessRepository;
 import vn.edu.hcmut.co3103.lms.service.learningcontent.ChapterService;
 import vn.edu.hcmut.co3103.lms.service.adaptive.MasteryRecalculationService;
 import vn.edu.hcmut.co3103.lms.service.notification.NotificationEvents;
@@ -33,7 +36,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class AssignmentService {
@@ -47,6 +53,7 @@ public class AssignmentService {
     private final ClassMemberRepository memberRepository;
     private final AssignmentFileStorageService storage;
     private final NotificationEvents notifications;
+    private final LmsUserAccessRepository userAccessRepository;
 
     public AssignmentService(AssignmentRepository assignmentRepository,
                              AssignmentAttachmentRepository attachmentRepository,
@@ -56,6 +63,20 @@ public class AssignmentService {
                              AssignmentFileStorageService storage, ChapterService content,
                              AssignmentConfigurationService configuration,
                              MasteryRecalculationService mastery, NotificationEvents notifications) {
+        this(assignmentRepository, attachmentRepository, submissionRepository, activityRepository,
+                memberRepository, storage, content, configuration, mastery, notifications, null);
+    }
+
+    @Autowired
+    public AssignmentService(AssignmentRepository assignmentRepository,
+                             AssignmentAttachmentRepository attachmentRepository,
+                             SubmissionRepository submissionRepository,
+                             ActivityRepository activityRepository,
+                             ClassMemberRepository memberRepository,
+                             AssignmentFileStorageService storage, ChapterService content,
+                             AssignmentConfigurationService configuration,
+                             MasteryRecalculationService mastery, NotificationEvents notifications,
+                             LmsUserAccessRepository userAccessRepository) {
         this.mastery = mastery;
         this.assignmentRepository = assignmentRepository;
         this.attachmentRepository = attachmentRepository;
@@ -66,6 +87,7 @@ public class AssignmentService {
         this.memberRepository = memberRepository;
         this.storage = storage;
         this.notifications = notifications;
+        this.userAccessRepository = userAccessRepository;
     }
 
     @Transactional
@@ -164,11 +186,28 @@ public class AssignmentService {
                                          Pageable pageable) {
         Assignment assignment = requireAssignment(assignmentId);
         content.getActivity(assignment.getActivityId(), tutorId, true);
-        return submissionRepository.findByAssignmentIdAndStatus(assignmentId, status, pageable)
-                .map(submission -> {
-                    ClassMember member = memberRepository.findById(submission.getClassMemberId()).orElse(null);
-                    return toResponse(submission, member == null ? null : member.getStudentId());
-                });
+        Page<Submission> page = submissionRepository.findByAssignmentIdAndStatus(assignmentId, status, pageable);
+        Set<UUID> memberIds = page.getContent().stream()
+                .map(Submission::getClassMemberId)
+                .collect(Collectors.toSet());
+        Map<UUID, ClassMember> membersById = memberIds.isEmpty()
+                ? Map.of()
+                : memberRepository.findAllById(memberIds).stream()
+                        .collect(Collectors.toMap(ClassMember::getClassMemberId, Function.identity()));
+        Set<UUID> studentIds = membersById.values().stream()
+                .map(ClassMember::getStudentId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<UUID, LmsUserAccess> usersById = userAccessRepository == null || studentIds.isEmpty()
+                ? Map.of()
+                : userAccessRepository.findAllById(studentIds).stream()
+                        .collect(Collectors.toMap(LmsUserAccess::getUserId, Function.identity()));
+        return page.map(submission -> {
+            ClassMember member = membersById.get(submission.getClassMemberId());
+            UUID studentId = member == null ? null : member.getStudentId();
+            LmsUserAccess user = studentId == null ? null : usersById.get(studentId);
+            return toResponse(submission, studentId, user);
+        });
     }
 
     @Transactional(readOnly = true)
@@ -291,8 +330,18 @@ public class AssignmentService {
     }
 
     private SubmissionResponse toResponse(Submission submission, UUID studentId) {
+        LmsUserAccess user = userAccessRepository == null || studentId == null
+                ? null
+                : userAccessRepository.findById(studentId).orElse(null);
+        return toResponse(submission, studentId, user);
+    }
+
+    private SubmissionResponse toResponse(Submission submission, UUID studentId, LmsUserAccess user) {
         return new SubmissionResponse(submission.getSubmissionId(), submission.getAssignmentId(),
-                submission.getClassMemberId(), studentId, submission.getFileName(), submission.getMimeType(),
+                submission.getClassMemberId(), studentId,
+                user == null ? null : user.getFullName(),
+                user == null ? null : user.getEmail(),
+                submission.getFileName(), submission.getMimeType(),
                 submission.getSizeBytes(), submission.getSubmittedAt(), submission.isLate(),
                 submission.getStatus().name(), submission.getScore(), submission.getFeedback(),
                 submission.getGradedBy(), submission.getGradedAt(), submission.getVersion());

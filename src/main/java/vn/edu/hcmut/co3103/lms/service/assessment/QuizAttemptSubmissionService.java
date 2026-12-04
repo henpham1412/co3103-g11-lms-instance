@@ -96,7 +96,10 @@ public class QuizAttemptSubmissionService {
         BigDecimal finalScore = graded ? gradingService.calculateFinalGrade(attempt) : null;
         Boolean passed = !graded || requiredScore == null || finalScore == null
                 ? null : finalScore.compareTo(requiredScore) >= 0;
-        return new QuizAttemptResultResponse(attempt.getId(), attempt.getStatus(), attempt.getAutoSubmitted(),
-                attempt.getScore(), requiredScore, passed, attempt.getSubmittedAt());
+        return new QuizAttemptResultResponse(
+                attempt.getId(), attempt.getStatus(), attempt.getAutoSubmitted(),
+                attempt.getScore(), requiredScore, passed, attempt.getSubmittedAt(),
+                finalScore, attempt.getQuiz().getGradingMethod(), attempt.getAttemptNumber(),
+                attempt.getStartedAt(), null);
     }
 }

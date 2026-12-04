@@ -72,6 +72,47 @@ public class QuizConfigurationAccessService {
         }
     }
 
+    public void requireOwningTutorForWrite(Activity activity, UUID userId) {
+        LmsUserAccess user = requireActiveUser(userId);
+        Class targetClass = resolveContentPath(activity).targetClass();
+        if (user.getLmsRole() != LmsRole.TUTOR || !targetClass.getTutorId().equals(userId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "FORBIDDEN");
+        }
+        if (targetClass.getStatus() == Class.ClassStatus.ARCHIVED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "CLASS_ARCHIVED");
+        }
+    }
+
+    public StudentReadOnlyContext requireStudentReadOnlyMember(Activity activity, UUID userId) {
+        LmsUserAccess user = requireActiveUser(userId);
+        if (user.getLmsRole() != LmsRole.STUDENT) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "FORBIDDEN");
+        }
+        ContentPath contentPath = resolveContentPath(activity);
+        Lesson lesson = contentPath.lesson();
+        Chapter chapter = contentPath.chapter();
+        Class targetClass = contentPath.targetClass();
+        membershipService.requireActiveMembership(targetClass.getClassId(), userId);
+        ClassMember member = classMemberRepository.findByClassIdAndStudentId(targetClass.getClassId(), userId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "MEMBERSHIP_REQUIRED"));
+        if (chapter.getStatus() != Chapter.VisibilityStatus.PUBLISHED
+                || lesson.getStatus() != Chapter.VisibilityStatus.PUBLISHED
+                || activity.getStatus() != Chapter.VisibilityStatus.PUBLISHED) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "QUIZ_NOT_FOUND");
+        }
+        return new StudentReadOnlyContext(member, targetClass);
+    }
+
+    public void requireStudentHistoricalAttemptAccess(Activity activity, UUID userId) {
+        LmsUserAccess user = requireActiveUser(userId);
+        if (user.getLmsRole() != LmsRole.STUDENT) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "FORBIDDEN");
+        }
+        if (activity != null && activity.getLessonId() != null) {
+            resolveContentPath(activity);
+        }
+    }
+
     public ClassMember requireEligibleStudent(Activity activity, UUID userId) {
         LmsUserAccess user = requireActiveUser(userId);
         if (user.getLmsRole() != LmsRole.STUDENT) {
@@ -114,5 +155,8 @@ public class QuizConfigurationAccessService {
     }
 
     private record ContentPath(Lesson lesson, Chapter chapter, Class targetClass) {
+    }
+
+    public record StudentReadOnlyContext(ClassMember member, Class targetClass) {
     }
 }

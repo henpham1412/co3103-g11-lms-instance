@@ -60,6 +60,8 @@ class TutorAndAssessmentHistoryServiceTest {
     private final ActivityRepository activityRepository = mock(ActivityRepository.class);
     private final CompletionMarkRepository completionMarkRepository = mock(CompletionMarkRepository.class);
     private final QuizAttemptRepository quizAttemptRepository = mock(QuizAttemptRepository.class);
+    private final vn.edu.hcmut.co3103.lms.repository.progress.AssessmentHistoryRepository assessmentHistoryRepository =
+            mock(vn.edu.hcmut.co3103.lms.repository.progress.AssessmentHistoryRepository.class);
     private final vn.edu.hcmut.co3103.lms.service.adaptive.MasteryReadService mastery =
             mock(vn.edu.hcmut.co3103.lms.service.adaptive.MasteryReadService.class);
 
@@ -75,7 +77,10 @@ class TutorAndAssessmentHistoryServiceTest {
             mastery
     );
 
-    private final AssessmentHistoryService historyService = new AssessmentHistoryService(quizAttemptRepository);
+    private final AssessmentHistoryService historyService = new AssessmentHistoryService(
+            assessmentHistoryRepository,
+            quizAttemptRepository
+    );
 
     private final UUID classId = UUID.randomUUID();
     private final UUID tutorId = UUID.randomUUID();
@@ -139,11 +144,8 @@ class TutorAndAssessmentHistoryServiceTest {
     void tutorClassProgressReturnsZeroPercentWhenNoEligibleLessonsExist() {
         when(classMemberRepository.findByClassIdAndStatusOrderByJoinedAtAsc(classId, ClassMember.MembershipStatus.ACTIVE))
                 .thenReturn(List.of(activeMember));
-        when(lessonRepository.findEligibleLessons(classId, Chapter.VisibilityStatus.PUBLISHED))
-                .thenReturn(List.of());
-        when(completionMarkRepository.findByClassMemberId(memberId)).thenReturn(List.of());
         Instant now = Instant.parse("2026-03-10T09:00:00Z");
-        when(userAccessRepository.findById(studentId)).thenReturn(Optional.of(
+        when(userAccessRepository.findAllById(List.of(studentId))).thenReturn(List.of(
                 new LmsUserAccess(studentId, "Ada Lovelace", "ada@example.test", LmsRole.STUDENT, AccessStatus.ACTIVE, now, now, now)
         ));
 
@@ -228,7 +230,7 @@ class TutorAndAssessmentHistoryServiceTest {
     }
 
     @Test
-    void assessmentHistoryValidatesParametersIsolatesCurrentStudentAndUsesStableDescendingSort() {
+    void assessmentHistoryValidatesParametersIsolatesCurrentStudentAndSupportsQuizAndAssignmentFilters() {
         assertThrows(ResponseStatusException.class,
                 () -> historyService.getHistory(studentId, null, null, 0, 20));
         assertThrows(ResponseStatusException.class,
@@ -236,24 +238,36 @@ class TutorAndAssessmentHistoryServiceTest {
         assertThrows(ResponseStatusException.class,
                 () -> historyService.getHistory(studentId, null, "UNKNOWN", 1, 20));
 
-        // ASSIGNMENT type returns empty page without querying quiz attempts
+        UUID submissionId = UUID.randomUUID();
+        UUID activityId = UUID.randomUUID();
+        UUID assignmentId = UUID.randomUUID();
+        OffsetDateTime submittedAt = OffsetDateTime.parse("2026-10-31T10:00:00Z");
+        var assignmentRow = new vn.edu.hcmut.co3103.lms.repository.progress.AssessmentHistoryRepository.HistoryRow(
+                null, submissionId, classId, "Intro", "ACTIVE", lessonId, activityId, "Homework 1",
+                assignmentId, null, "ASSIGNMENT", "GRADED", submittedAt, submittedAt, submittedAt.plusHours(1),
+                new BigDecimal("92.50"), null, null, null, false, "Great work!", "hw1.pdf", "application/pdf", 1024L
+        );
+        when(assessmentHistoryRepository.findStudentHistory(studentId, classId, "ASSIGNMENT", 1, 20))
+                .thenReturn(new vn.edu.hcmut.co3103.lms.repository.progress.AssessmentHistoryRepository.HistoryPage(
+                        List.of(assignmentRow), 1L));
+
         PageResponse<AssessmentHistoryItem> assignmentPage = historyService.getHistory(
                 studentId, classId, "ASSIGNMENT", 1, 20);
-        assertTrue(assignmentPage.items().isEmpty());
-        verify(quizAttemptRepository, never()).findStudentHistory(any(), any(), any());
+        assertEquals(1, assignmentPage.items().size());
+        AssessmentHistoryItem item = assignmentPage.items().getFirst();
+        assertEquals("ASSIGNMENT", item.type());
+        assertEquals(submissionId, item.submissionId());
+        assertEquals("Great work!", item.feedback());
+        assertEquals("hw1.pdf", item.fileName());
+        assertEquals(0, new BigDecimal("92.50").compareTo(item.score()));
+        assertEquals(1L, assignmentPage.totalItems());
+        assertEquals(1, assignmentPage.totalPages());
 
-        // QUIZ history queries current studentId and sorts by startedAt DESC, id DESC
-        when(quizAttemptRepository.findStudentHistory(eq(studentId), eq(classId), any()))
-                .thenReturn(new PageImpl<>(List.of()));
-
-        historyService.getHistory(studentId, classId, "QUIZ", 2, 10);
-
-        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(quizAttemptRepository).findStudentHistory(eq(studentId), eq(classId), pageableCaptor.capture());
-        Pageable pageable = pageableCaptor.getValue();
-        assertEquals(1, pageable.getPageNumber());
-        assertEquals(10, pageable.getPageSize());
-        assertEquals(Sort.Direction.DESC, pageable.getSort().getOrderFor("startedAt").getDirection());
-        assertEquals(Sort.Direction.DESC, pageable.getSort().getOrderFor("id").getDirection());
+        when(assessmentHistoryRepository.findStudentHistory(studentId, classId, "QUIZ", 2, 10))
+                .thenReturn(new vn.edu.hcmut.co3103.lms.repository.progress.AssessmentHistoryRepository.HistoryPage(
+                        List.of(), 0L));
+        PageResponse<AssessmentHistoryItem> quizPage = historyService.getHistory(studentId, classId, "QUIZ", 2, 10);
+        assertTrue(quizPage.items().isEmpty());
+        verify(assessmentHistoryRepository).findStudentHistory(studentId, classId, "QUIZ", 2, 10);
     }
 }

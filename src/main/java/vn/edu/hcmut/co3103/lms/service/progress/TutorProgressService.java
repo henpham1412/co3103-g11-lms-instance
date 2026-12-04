@@ -73,17 +73,25 @@ public class TutorProgressService {
     @Transactional(readOnly = true)
     public TutorClassProgressResponse getClassProgress(UUID classId, UUID tutorId) {
         requireOwnedClass(classId, tutorId);
-        List<TutorClassProgressResponse.MemberSummary> members = classMemberRepository
-                .findByClassIdAndStatusOrderByJoinedAtAsc(classId, ClassMember.MembershipStatus.ACTIVE)
-                .stream().map(member -> {
-                    ProgressCounts counts = counts(member);
-                    LmsUserAccess student = userAccessRepository.findById(member.getStudentId()).orElse(null);
-                    return new TutorClassProgressResponse.MemberSummary(member.getClassMemberId(),
-                            member.getStudentId(), student == null ? null : student.getFullName(),
-                            counts.completed(), counts.eligible(), percentage(counts.completed(), counts.eligible()),
-                            progressStatus(counts.completed(), counts.eligible()));
-                }).toList();
-        return new TutorClassProgressResponse(classId, members);
+        List<ClassMember> members = classMemberRepository
+                .findByClassIdAndStatusOrderByJoinedAtAsc(classId, ClassMember.MembershipStatus.ACTIVE);
+        if (members.isEmpty()) return new TutorClassProgressResponse(classId, List.of());
+
+        var countsByMember = classMemberRepository.findPublishedProgressCounts(
+                        members.stream().map(ClassMember::getClassMemberId).toList())
+                .stream().collect(Collectors.toMap(ClassMemberRepository.ProgressCounts::getMemberId, row -> row));
+        var students = userAccessRepository.findAllById(members.stream().map(ClassMember::getStudentId).toList())
+                .stream().collect(Collectors.toMap(LmsUserAccess::getUserId, user -> user));
+        var summaries = members.stream().map(member -> {
+            var counts = countsByMember.get(member.getClassMemberId());
+            int completed = counts == null ? 0 : counts.getCompleted();
+            int eligible = counts == null ? 0 : counts.getEligible();
+            LmsUserAccess student = students.get(member.getStudentId());
+            return new TutorClassProgressResponse.MemberSummary(member.getClassMemberId(),
+                    member.getStudentId(), student == null ? null : student.getFullName(), completed, eligible,
+                    percentage(completed, eligible), progressStatus(completed, eligible));
+        }).toList();
+        return new TutorClassProgressResponse(classId, summaries);
     }
 
     @Transactional(readOnly = true)

@@ -75,13 +75,19 @@ public class QuizGradingService {
                 .stream()
                 .filter(attempt -> "SUBMITTED".equals(attempt.getStatus()))
                 .toList();
+        return calculateFinalGradeFromSubmitted(viewedAttempt.getQuiz().getGradingMethod(), submittedAttempts);
+    }
+
+    public static BigDecimal calculateFinalGradeFromSubmitted(String gradingMethod, List<QuizAttempt> submittedAttempts) {
+        if (submittedAttempts == null || submittedAttempts.isEmpty()) {
+            return null;
+        }
         if (submittedAttempts.stream().anyMatch(attempt -> attempt.getScore() == null
                 || attempt.getGradedAt() == null)) {
             return null;
         }
-
         List<BigDecimal> submittedScores = submittedAttempts.stream().map(QuizAttempt::getScore).toList();
-        return aggregateFinalGrade(viewedAttempt.getQuiz().getGradingMethod(), submittedScores);
+        return aggregateFinalGrade(gradingMethod, submittedScores);
     }
 
     static BigDecimal aggregateFinalGrade(String gradingMethod, List<BigDecimal> submittedScores) {

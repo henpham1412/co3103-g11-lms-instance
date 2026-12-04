@@ -53,8 +53,8 @@ public interface ClassMemberRepository
             WHERE cm.class_id = :classId
               AND (:status IS NULL OR cm.status = :status)
               AND (:q IS NULL
-                   OR LOWER(u.full_name) LIKE LOWER(CONCAT('%', :q, '%'))
-                   OR LOWER(u.email) LIKE LOWER(CONCAT('%', :q, '%')))
+                   OR LOWER(u.full_name) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\'
+                   OR LOWER(u.email) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\')
             """,
             countQuery = """
                     SELECT COUNT(*)
@@ -63,8 +63,8 @@ public interface ClassMemberRepository
                     WHERE cm.class_id = :classId
                       AND (:status IS NULL OR cm.status = :status)
                       AND (:q IS NULL
-                           OR LOWER(u.full_name) LIKE LOWER(CONCAT('%', :q, '%'))
-                           OR LOWER(u.email) LIKE LOWER(CONCAT('%', :q, '%')))
+                           OR LOWER(u.full_name) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\'
+                           OR LOWER(u.email) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\')
                     """,
             nativeQuery = true
     )
@@ -87,9 +87,15 @@ public interface ClassMemberRepository
     );
 
     @Query(value = """
-            SELECT cm.*
+            SELECT cm.class_member_id AS "memberId", cm.status AS "membershipStatus",
+                   c.class_id AS "classId", c.class_code AS "classCode", c.title,
+                   c.description, c.prerequisites_description AS "prerequisitesDescription",
+                   c.thumbnail_url AS "thumbnailUrl", c.enrollment_policy AS "enrollmentPolicy",
+                   c.status AS "classStatus", c.tutor_id AS "tutorId", tutor.full_name AS "tutorName",
+                   tutor.email AS "tutorEmail"
             FROM class_member cm
             JOIN class c ON c.class_id = cm.class_id
+            LEFT JOIN lms_user_access tutor ON tutor.user_id = c.tutor_id
             WHERE cm.student_id = :studentId
               AND cm.status IN ('ACTIVE', 'PENDING')
               AND (:classStatus IS NULL OR c.status = :classStatus)
@@ -105,11 +111,47 @@ public interface ClassMemberRepository
                     """,
             nativeQuery = true
     )
-    Page<ClassMember> findStudentClassHistory(
+    Page<StudentClassRow> findStudentClassHistory(
             @Param("studentId") UUID studentId,
             @Param("classStatus") String classStatus,
             Pageable pageable
     );
+
+    interface StudentClassRow {
+        UUID getMemberId();
+        String getMembershipStatus();
+        UUID getClassId();
+        String getClassCode();
+        String getTitle();
+        String getDescription();
+        String getPrerequisitesDescription();
+        String getThumbnailUrl();
+        String getEnrollmentPolicy();
+        String getClassStatus();
+        UUID getTutorId();
+        String getTutorName();
+        String getTutorEmail();
+    }
+
+    interface ProgressCounts {
+        UUID getMemberId();
+        int getEligible();
+        int getCompleted();
+    }
+
+    @Query(value = """
+            SELECT cm.class_member_id AS "memberId",
+                   CAST(COUNT(l.lesson_id) AS integer) AS eligible,
+                   CAST(COUNT(mark.lesson_id) AS integer) AS completed
+            FROM class_member cm
+            LEFT JOIN chapter ch ON ch.class_id = cm.class_id AND ch.status = 'PUBLISHED'
+            LEFT JOIN lesson l ON l.chapter_id = ch.chapter_id AND l.status = 'PUBLISHED'
+            LEFT JOIN completion_mark mark
+                ON mark.class_member_id = cm.class_member_id AND mark.lesson_id = l.lesson_id
+            WHERE cm.class_member_id IN (:memberIds)
+            GROUP BY cm.class_member_id
+            """, nativeQuery = true)
+    List<ProgressCounts> findPublishedProgressCounts(@Param("memberIds") List<UUID> memberIds);
 
     long countByClassIdAndStatus(
             UUID classId,

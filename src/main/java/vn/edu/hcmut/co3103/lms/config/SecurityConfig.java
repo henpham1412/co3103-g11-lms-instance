@@ -2,6 +2,7 @@ package vn.edu.hcmut.co3103.lms.config;
 
 import jakarta.servlet.DispatcherType;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpMethod;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -105,6 +106,9 @@ public class SecurityConfig {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         // Thumbnails are public class-catalog assets; uploads remain tutor-protected.
                         .requestMatchers("/class-thumbnails/**").permitAll()
+                        // Caller-scoped authoritative local-access discovery (no role granted here;
+                        // invalid/missing JWTs still fail 401; all other routes require an active local role).
+                        .requestMatchers(HttpMethod.GET, "/api/v1/me/access").authenticated()
                         // A valid JWT establishes identity; an active local role grants LMS access.
                         .anyRequest().hasAnyRole("STUDENT", "TUTOR", "ADMINISTRATOR")
                 )

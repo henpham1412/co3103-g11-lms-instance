@@ -1,6 +1,7 @@
 package vn.edu.hcmut.co3103.lms.controller.classmanagement;
 
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import vn.edu.hcmut.co3103.lms.domain.LmsUserAccess;
 import vn.edu.hcmut.co3103.lms.dto.request.ClassCreationRequest;
 import vn.edu.hcmut.co3103.lms.dto.request.ClassUpdateRequest;
 import vn.edu.hcmut.co3103.lms.dto.response.ClassCatalogResponse;
@@ -37,13 +39,17 @@ import vn.edu.hcmut.co3103.lms.dto.response.StudentClassPageResponse;
 import vn.edu.hcmut.co3103.lms.entity.Class;
 import vn.edu.hcmut.co3103.lms.entity.ClassMember;
 import vn.edu.hcmut.co3103.lms.mapper.ClassMapper;
+import vn.edu.hcmut.co3103.lms.repository.LmsUserAccessRepository;
 import vn.edu.hcmut.co3103.lms.service.classmanagement.ClassMembershipService;
 import vn.edu.hcmut.co3103.lms.service.classmanagement.ClassService;
 import vn.edu.hcmut.co3103.lms.service.classmanagement.ClassThumbnailService;
 
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1")
@@ -71,6 +77,7 @@ public class ClassController {
     private final ClassMembershipService membershipService;
     private final ClassMapper classMapper;
     private final ClassThumbnailService thumbnailService;
+    private final LmsUserAccessRepository userAccessRepository;
 
     public ClassController(
             ClassService classService,
@@ -78,10 +85,22 @@ public class ClassController {
             ClassMapper classMapper,
             ClassThumbnailService thumbnailService
     ) {
+        this(classService, membershipService, classMapper, thumbnailService, null);
+    }
+
+    @Autowired
+    public ClassController(
+            ClassService classService,
+            ClassMembershipService membershipService,
+            ClassMapper classMapper,
+            ClassThumbnailService thumbnailService,
+            LmsUserAccessRepository userAccessRepository
+    ) {
         this.classService = classService;
         this.membershipService = membershipService;
         this.classMapper = classMapper;
         this.thumbnailService = thumbnailService;
+        this.userAccessRepository = userAccessRepository;
     }
 
     @GetMapping("/classes")
@@ -190,13 +209,18 @@ public class ClassController {
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "requested_at,desc") String sort
     ) {
-        Page<ClassMemberResponse> result = membershipService.listMembers(
+        Page<ClassMember> members = membershipService.listMembers(
                 classId,
                 userId(jwt),
                 query,
                 status,
                 pageable(page, size, sort, MEMBER_SORT_FIELDS)
-        ).map(ClassMemberResponse::from);
+        );
+        Map<UUID, LmsUserAccess> usersById = loadUsersById(members.getContent().stream()
+                .map(ClassMember::getStudentId)
+                .collect(Collectors.toSet()));
+        Page<ClassMemberResponse> result = members.map(member ->
+                ClassMemberResponse.from(member, usersById.get(member.getStudentId())));
         return PageResponse.from(result);
     }
 
@@ -251,9 +275,8 @@ public class ClassController {
             @PathVariable UUID classId,
             @PathVariable UUID classMemberId
     ) {
-        return ClassMemberResponse.from(membershipService.approveJoinRequest(
-                classId, classMemberId, userId(jwt)
-        ));
+        ClassMember member = membershipService.approveJoinRequest(classId, classMemberId, userId(jwt));
+        return toMemberResponse(member);
     }
 
     @PostMapping("/classes/{classId}/members/{classMemberId}/reject")
@@ -263,9 +286,23 @@ public class ClassController {
             @PathVariable UUID classId,
             @PathVariable UUID classMemberId
     ) {
-        return ClassMemberResponse.from(membershipService.rejectJoinRequest(
-                classId, classMemberId, userId(jwt)
-        ));
+        ClassMember member = membershipService.rejectJoinRequest(classId, classMemberId, userId(jwt));
+        return toMemberResponse(member);
+    }
+
+    private ClassMemberResponse toMemberResponse(ClassMember member) {
+        LmsUserAccess user = userAccessRepository == null || member.getStudentId() == null
+                ? null
+                : userAccessRepository.findById(member.getStudentId()).orElse(null);
+        return ClassMemberResponse.from(member, user);
+    }
+
+    private Map<UUID, LmsUserAccess> loadUsersById(Set<UUID> studentIds) {
+        if (userAccessRepository == null || studentIds.isEmpty()) {
+            return Map.of();
+        }
+        return userAccessRepository.findAllById(studentIds).stream()
+                .collect(Collectors.toMap(LmsUserAccess::getUserId, Function.identity()));
     }
 
     @DeleteMapping("/classes/{classId}/members/{classMemberId}")
