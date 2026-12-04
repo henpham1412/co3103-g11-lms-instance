@@ -1,69 +1,61 @@
-# Hướng dẫn Kiểm thử Chấp nhận Thủ công (Windows + Docker Desktop)
+# Hướng dẫn triển khai và trình diễn trên Windows
 
-Tài liệu này hướng dẫn chạy toàn bộ hệ thống CO3103 G11 trên máy Windows (Docker Desktop) và kiểm thử chấp nhận thủ công từng luồng nghiệp vụ, bảo mật và tính bền vững dữ liệu.
+Dùng hướng dẫn này để cài mới môi trường demo trên Docker Desktop hoặc kiểm tra sau khi cập nhật môi trường có sẵn. Xem cấu hình chi tiết, Flyway, JWT và khởi tạo Quản trị viên trong [hướng dẫn triển khai](./deployment-and-demo-guide.md).
 
-> **Phạm vi đã xác minh:** Toàn bộ kiểm thử tự động (Docker Compose, seeding idempotency, 67/67 HTTP E2E, 17/17 Playwright/Chromium browser E2E, persistence) đã được chạy xác minh trên môi trường **Linux Docker Engine**. Kiểm thử chấp nhận sạch trên **Windows + Docker Desktop** là bước xác nhận tiếp theo của người dùng theo hướng dẫn này.
+## 1. Phiên bản ứng dụng đã xác minh
 
-## 1. Yêu cầu môi trường trên Windows
+Ba kho được đặt cùng thư mục cha và lấy mã từ `main`. Các SHA sau xác định bản ứng dụng đã kiểm chứng. Các commit chỉ cập nhật tài liệu có thể nằm sau mốc này.
 
-1. **Docker Desktop for Windows** (đã bật WSL 2 backend, Docker Compose v2 hoạt động).
-2. **Git for Windows (Git Bash)** hoặc **WSL 2 (Ubuntu)** — cung cấp `bash` và `openssl`.
-3. **Python 3.10+** trên `PATH` (`python3` hoặc `python`; chỉ dùng thư viện chuẩn, **không** cần `pip install`). Các script `.sh` đã tự dò `python3` / `python` và bật sẵn `MSYS_NO_PATHCONV=1`, còn `.gitattributes` đã ghim chuẩn dòng LF (`eol=lf`) cho `*.sh`, `*.py`, `.env.docker.example`.
-4. **Trình duyệt hiện đại** (Chrome / Edge / Firefox) và mở sẵn DevTools (`F12`) khi kiểm tra mạng/console.
+| Thư mục | Commit ứng dụng |
+| --- | --- |
+| `co3103-g11-central-identity` | `c5dbab486f9fc89534c4d7b93366eaccba7b5143` |
+| `co3103-g11-lms-instance` | `3a20b18aff083af06aa98ccb29e45f6e49ba7e26` |
+| `co3103-g11-frontend` | `1af9ac5797458e9c99709a1b39983d80d4a2d94e` |
 
-## 2. Phiên bản mã nguồn (Nhánh & PR kiểm thử)
+## 2. Cài mới môi trường demo
 
-Clone hoặc checkout cả 3 kho mã nguồn nằm **cùng một thư mục cha** (ví dụ `C:\projects\co3103-g11\`):
-
-| Kho mã nguồn | Nhánh | PR | Nội dung chính |
-| :--- | :--- | :--- | :--- |
-| `co3103-g11-central-identity` | `feat/ops-1-docker-integration` | PR #11 | Dockerfile JDK/JRE 25 + mirror tùy chọn + SHA-256 wrapper |
-| `co3103-g11-frontend` | `feat/ops-1-docker-integration` | PR #28 | Nginx unprivileged + dynamic DNS + security headers, sửa tải PDF `/lms/api/v1`, sửa P1 `ClassActivityPage`, sửa P3 modal `Add Question` |
-| `co3103-g11-lms-instance` | `feat/ops-1-docker-integration` | PR #44 | `docker-compose.yml`, Dockerfile (`ffmpeg`, healthcheck `401`), `.gitattributes`/`.dockerignore`, scripts seed/E2E/persistence an toàn, docs |
+1. Cài Docker Desktop với WSL 2, Git for Windows có Git Bash và OpenSSL, Python 3.10 trở lên và trình duyệt Chrome hoặc Edge. Chạy lệnh Bash trong Git Bash.
+2. Clone ba kho và checkout đúng SHA theo [quy trình cài mới](./deployment-and-demo-guide.md#3-fresh-local-deployment). Chạy `bash scripts/init-docker-env.sh` trong kho LMS để tạo `.env.docker` và các khóa JWT, recovery trong `secrets/`. Giữ cấu hình và khóa trên máy cục bộ.
+3. Nếu chạy song song với môi trường có sẵn, chọn thư mục riêng, tên Compose project riêng, cổng trống và subnet riêng. Dùng cùng project cho toàn bộ các lệnh Docker và các script demo. Xem cài đặt `COMPOSE_PROJECT_NAME` và `PUBLIC_ORIGIN` trong quy trình cài mới.
+4. Build tuần tự để giảm tải bộ nhớ. Chờ hai cơ sở dữ liệu PostgreSQL riêng, Central Identity, LMS và Frontend báo `healthy`. Xem log của hai backend để xác nhận Flyway chạy thành công.
 
 ```bash
-# Kiểm tra nhanh nhánh & commit mới nhất trên cả 3 repo (trong thư mục cha)
-for r in co3103-g11-central-identity co3103-g11-lms-instance co3103-g11-frontend; do
-  echo "== $r"
-  git -C "$r" fetch origin
-  git -C "$r" checkout feat/ops-1-docker-integration
-  git -C "$r" pull --ff-only origin feat/ops-1-docker-integration
-  git -C "$r" log --oneline -1
-done
-```
-
-## 3. Khởi tạo môi trường, khởi động Docker và nạp dữ liệu Demo
-
-Chạy trong **Git Bash** (hoặc WSL) tại thư mục `co3103-g11-lms-instance`:
-
-```bash
-# 1. Tạo .env.docker và cặp khóa JWT/recovery trong ./secrets/ (an toàn, không ghi đè nếu đã có)
-./scripts/init-docker-env.sh
-
-# 2. Build và khởi động toàn bộ 5 container
-docker compose --env-file .env.docker up -d --build
-
-# 3. Chờ đến khi cả 5 container đều báo (healthy)
+docker compose --env-file .env.docker config --quiet
+docker compose --env-file .env.docker build central-identity
+docker compose --env-file .env.docker build lms-instance
+docker compose --env-file .env.docker build frontend
+docker compose --env-file .env.docker up -d --no-build --wait --wait-timeout 240
 docker compose --env-file .env.docker ps
 ```
 
-> Nếu build Java gặp lỗi `HTTP 429` từ Maven Central, thêm 2 dòng sau vào `.env.docker` rồi chạy lại bước 2:
-> ```dotenv
-> MVNW_REPOURL=https://maven-central.storage-download.googleapis.com/maven2
-> MAVEN_MIRROR_URL=https://maven-central.storage-download.googleapis.com/maven2
-> ```
+5. Chạy seeder trên môi trường demo mới. Nhập mật khẩu dành riêng cho demo. Giữ biến `DEMO_PASSWORD` trong phiên Git Bash này nếu chạy các script xác minh demo. Seeder đăng ký client LMS và dùng bootstrap một lần để tạo Quản trị viên đầu tiên. Nếu triển khai dữ liệu thật, dùng [quy trình bootstrap](./administrator-bootstrap.md).
 
 ```bash
-# 4. Nạp dữ liệu demo (opt-in, idempotent, có chốt chặn chống seed nhầm production)
+read -rsp 'Mật khẩu riêng cho demo: ' DEMO_PASSWORD
+printf '\n'
+export DEMO_PASSWORD
 python scripts/seed-demo.py --confirm-demo-seed
-# (hoặc dùng python3 nếu hệ thống dùng tên lệnh python3)
 ```
 
-Truy cập ứng dụng tại: **http://localhost:3000** (chỉ duy nhất cổng Nginx `127.0.0.1:3000` được mở ra máy host; DB và 2 backend chỉ chạy trong mạng nội bộ Docker).
+Truy cập `http://localhost:3000` với cấu hình mặc định. Nginx chuyển tiếp hai API qua cùng origin. Hai database và hai backend nằm trong mạng nội bộ Docker.
 
-## 4. Danh sách tài khoản Demo & Trạng thái khởi điểm
+## 3. Cập nhật môi trường có sẵn
 
-Mật khẩu chung cho toàn bộ tài khoản demo: **`Demo@12345`** *(chỉ dùng cho môi trường demo cục bộ)*.
+1. Kiểm tra trạng thái Git và remote của cả ba kho. Giữ nguyên thay đổi cục bộ, tên Compose project, `.env.docker`, khóa và năm volume. Sao lưu hai database và dữ liệu file trước khi cập nhật.
+2. Dùng [quy trình cập nhật fast-forward](./deployment-and-demo-guide.md#4-non-destructive-update-of-an-existing-deployment) để đưa LMS và Frontend tới đúng SHA mục 1. Giữ Central Identity ở SHA tương thích. Xác nhận lại bằng `git rev-parse HEAD`.
+3. Build và khởi động riêng `lms-instance`, chờ healthy rồi mới build và khởi động `frontend`. Giữ `--no-deps` để Compose chỉ thay hai service này. Dùng project hiện có.
+
+```bash
+docker compose --env-file .env.docker up -d --build --no-deps --wait --wait-timeout 240 lms-instance
+docker compose --env-file .env.docker up -d --build --no-deps --wait --wait-timeout 240 frontend
+docker compose --env-file .env.docker ps
+```
+
+4. Đối chiếu `/healthz`, `/identity/.well-known/jwks.json` và phản hồi `401` của `/lms/api/v1/classes` khi chưa đăng nhập. Trên môi trường giữ nguyên dữ liệu, chỉ đọc dữ liệu đã có và thực hiện đăng nhập/đăng xuất. Dành seeding, mở bài học đang hoạt động (có ghi lần truy cập cuối), nộp bài, chấm điểm, đổi quyền và kiểm tra restart/recreate cho môi trường demo riêng.
+
+## 4. Tài khoản và dữ liệu demo
+
+Đăng nhập qua `/login` với tài khoản trong bảng và mật khẩu đã nhập lúc tạo demo. Với môi trường demo có sẵn, dùng thông tin đăng nhập do người vận hành cung cấp. Các trạng thái bên dưới mô tả bản seed ban đầu.
 
 | Email | Vai trò LMS | Trạng thái | Ngữ cảnh demo sẵn có |
 | :--- | :--- | :--- | :--- |
@@ -88,90 +80,52 @@ Mật khẩu chung cho toàn bộ tài khoản demo: **`Demo@12345`** *(chỉ d�
   - 3 Skill Topics có quan hệ tiên quyết (`Variables and Types` -> `Control Flow` -> `Object-Oriented Design`).
   - Thảo luận, phản hồi, và 2 Content Report (1 `RESOLVED`, 1 `PENDING`).
 - **`FRESH201` — Fresh Journey: Web Basics** (`APPROVAL_REQUIRED`, `ACTIVE`, Tutor Bob): có yêu cầu chờ duyệt của `student4`.
-- **`ARCH001` — Archived: Legacy Course** (`ARCHIVED`, Tutor Alice): chỉ đọc, mọi thao tác ghi đều bị chặn `409`.
+- **`ARCH001` — Archived: Legacy Course** (`ARCHIVED`, Tutor Alice): nội dung và thành viên ở chế độ chỉ đọc cho đến khi lớp hoạt động trở lại.
 
-## 5. Kịch bản Kiểm thử Chấp nhận Thủ công trên Giao diện
+## 5. Kịch bản trình diễn
 
-### Kịch bản A — Tutor tạo, chỉnh sửa và xuất bản Quiz (Xác minh DEFECT-01, DEFECT-02 & sửa P3)
-1. Đăng nhập bằng `tutor1@demo.lms.test` / `Demo@12345` tại `/login`.
-2. Vào **Classes** (`/tutor/classes`) -> chọn `DEMO101` -> **Content Management** (`/tutor/classes/<DEMO101>/content`).
-3. Tại bài học `Control Flow`, tạo mới Quiz (hoặc mở `Quiz 3 - Draft (hidden, empty)`):
-   - Nhập Title, Time limit, Attempts allowed, Deadline, giữ trạng thái **Hidden** -> bấm **Create Quiz**.
-   - **Kết quả kỳ vọng:** Toast `Quiz created. Add questions before publishing.`, chuyển sang **Quiz Editor** (`/tutor/classes/<id>/content/quiz/<activityId>`) với tab `Questions (0)`.
-4. Chuyển sang tab **Questions** -> bấm **Add Question**:
-   - Tạo câu hỏi 1 (`MCQ_SINGLE`), bật công tắc `Correct` cho đáp án đầu tiên -> **Save Question**.
-   - Bấm **Add Question** ngay lập tức cho câu hỏi 2 -> **Kết quả kỳ vọng (xác minh sửa P3):** cả hai công tắc `Correct` đều khởi tạo ở trạng thái **tắt** (không giữ trạng thái từ câu hỏi 1). Chọn đáp án 2 là đúng -> **Save Question** -> hiển thị `Questions (2)`.
-5. Bấm **Edit** câu hỏi 2 -> sửa nội dung -> **Save Question** -> xác nhận cập nhật.
-6. Bấm **Delete** câu hỏi 2 -> xác nhận -> danh sách còn `Questions (1)`.
-7. Nhấn **F5 (Hard Reload)** ngay tại URL `/tutor/classes/<id>/content/quiz/<activityId>`:
-   - **Kết quả kỳ vọng:** Nginx trả về SPA (`200`), tải lại đầy đủ metadata + `Questions (1)` (không bị 404 hay mất dữ liệu).
-8. Chuyển sang tab **Settings** -> bật **Visibility = Published** -> **Save Settings** -> F5 lại xác nhận trạng thái **Published** vẫn giữ nguyên.
-9. Mở `Quiz 1 - Types (published, has attempts)`:
-   - **Kết quả kỳ vọng:** Hiện cảnh báo màu vàng `This quiz is locked for restricted edits because students have attempted it.`, nút `Add Question` bị vô hiệu hóa; tab **Attempts** hiển thị bài làm của `student1` (100%) và `student2` (0%).
+### Tutor — lớp, nội dung và tiến độ
 
-### Kịch bản B — Hành trình Học viên, tải PDF, Quiz, Assignment & Adaptive Learning (Xác minh sửa P1)
-1. Đăng xuất và đăng nhập bằng `student1@demo.lms.test`.
-2. Mở `/classes` -> vào `DEMO101` -> mở bài học **Variables and Types**:
-   - Xác nhận hiển thị tài liệu dạng Text, PDF (`Variables - slides (PDF)`) và URL.
-   - Bấm **Download material** trên tài liệu PDF -> **Kết quả kỳ vọng:** Trình duyệt tải về file PDF hợp lệ, DevTools Network ghi nhận `GET /lms/api/v1/materials/files/<uuid>.pdf` trả `200 OK`.
-3. Mở bài học **Classes and Objects** -> bấm vào `Quiz 2 - Objects (published, no attempts)`:
-   - **Kết quả kỳ vọng (xác minh sửa P1):** Trang **Quiz overview** hiển thị bình thường với nút **Attempt quiz** (không còn lỗi `This activity is not available in the lesson.`).
-   - Bấm **Attempt quiz** -> chọn đáp án `Creates an object` -> bấm **Finish attempt…** -> xác nhận **Submit** -> hiển thị điểm `100%` / `Passed`.
-4. Mở bài học **Control Flow** -> bấm vào `Assignment 1 - Loops`:
-   - **Kết quả kỳ vọng (xác minh sửa P1):** Trang **Assignment** mở được đầy đủ đề bài, tải được file đính kèm `assignment-brief.pdf`, hiển thị bài nộp đã chấm `9.0` và nhận xét `Great work!`.
-5. Vào **Learning progress** (`/classes/<DEMO101>/progress`) khi đăng nhập bằng `student2@demo.lms.test`:
-   - **Kết quả kỳ vọng (Adaptive Learning — trường hợp yếu):** Hiển thị thẻ **Recommended next Quiz** gợi ý **`Quiz 1 - Types (published, has attempts)`**, nhãn **`Additional practice`**, kèm mức độ kỹ năng **`Control Flow: Weak`** và **`Variables and Types: Weak`**.
-   - *(Ghi chú: Bạn cũng có thể thử nộp lại bài hoặc dùng Tutor Alice mở trang chấm điểm `Assignment 1 - Loops` để chấm bài nộp đang ở trạng thái `Needs grading` của `student2`.)*
-6. *(Nên chạy sau cùng để không làm thay đổi trạng thái Fresh Journey ban đầu)* Đăng nhập bằng `student3@demo.lms.test` -> vào `/classes` -> tham gia `DEMO101` (`OPEN`, vào ngay) và gửi yêu cầu tham gia `FRESH201` (`APPROVAL_REQUIRED` -> `PENDING`).
+1. Đăng nhập với `tutor1@demo.lms.test`. Mở `/tutor/dashboard` để xem tổng quan, rồi vào `/tutor/classes`, chọn `DEMO101` và mở chi tiết lớp.
+2. Mở **Member** để xem danh sách thành viên hoạt động. Chuyển sang **Progress**, chọn một học viên và đối chiếu số bài học hoàn thành. Xem lớp `ARCH001` và mở nội dung chỉ đọc. Các thao tác sửa nội dung bị vô hiệu hóa khi lớp đã lưu trữ.
+3. Trên môi trường demo riêng, tạo lớp **Open**, thêm một chương và bài học đã xuất bản. Trong **Manage content**, tạo Quiz ở trạng thái **Hidden**, thêm ít nhất một câu hỏi với đáp án đúng, lưu và chuyển **Visibility** sang **Published**. Tải lại trang để xác nhận trạng thái. Dùng lớp này cho bước tham gia và nộp Quiz của Học viên.
 
-### Kịch bản C — Quản trị viên (Administrator)
-1. Đăng nhập bằng `admin1@demo.lms.test`.
-2. Kiểm tra lần lượt các màn hình:
-   - `/admin/users`: thấy đầy đủ 9 tài khoản, thử tìm kiếm theo tên/email, lọc theo vai trò `TUTOR` / trạng thái `SUSPENDED`.
-   - `/admin/content-reports`: thấy 2 báo cáo nội dung (`RESOLVED` và `PENDING`).
-   - `/admin/reports`: xem báo cáo Enrollment / Completion / Assessment.
-   - `/admin/audit-logs`: xác nhận có nhật ký kiểm toán các thao tác phân quyền & duyệt báo cáo.
+### Student — tham gia lớp, học và xem kết quả
 
-### Kịch bản D — Bảo mật & Kiểm thử tự động HTTP (QA-1 / QA-2)
-1. Thử đăng nhập bằng `student5@demo.lms.test` (`SUSPENDED`) -> **Kết quả kỳ vọng:** Bị từ chối truy cập không gian LMS (`403`), không vào được danh sách lớp.
-2. Mở tab ẩn danh và truy cập trực tiếp `http://localhost:3000/lms/api/v1/classes` -> trả về JSON `401`.
-3. Chạy bộ kiểm thử E2E & bảo mật tự động qua HTTP thật (dùng lớp dùng một lần `QAE2E-<timestamp>`, **không** làm thay đổi dữ liệu `DEMO101`):
-   ```bash
-   python scripts/verify-e2e.py
-   ```
-   **Kết quả kỳ vọng:** `67/67 checks passed` (bao gồm đăng ký + từ chối LMS-2, Quiz, Assignment + chấm điểm, kiểm chứng nội dung Adaptive Learning, và từ chối `401` đối với **expired RS256 JWT**).
+1. Đăng nhập với `student1@demo.lms.test`. Mở `/dashboard` và **Classes** để xem lớp `DEMO101`.
+2. Vào **Assessment History**, lọc theo Quiz hoặc Assignment. Xem kết quả được phép, tải bài nộp PDF và đối chiếu điểm đã lưu. Tóm tắt Quiz đã lưu trữ vẫn có thể được hiển thị theo quyền truy cập. Phần chi tiết từng câu hỏi của Quiz đã lưu trữ trả `409` theo LMS-8.
+3. Ở chiều rộng 390 px, mở **Menu**, lần lượt vào Dashboard, Classes, Assessment History, Discussion và Notifications. Kiểm tra trang hiện tại được đánh dấu, mở **Account Profile**, rồi **Sign out**. Mở lại một URL được bảo vệ để xác nhận chuyển về trang đăng nhập.
+4. Trên môi trường demo riêng, dùng `student1@demo.lms.test` mở bài **Variables and Types** trong `DEMO101` để tải PDF tài liệu. Mở **Assignment 1 - Loops** để xem đề bài, điểm và nhận xét.
+5. Trên môi trường demo riêng, đăng nhập bằng `student3@demo.lms.test` và tham gia lớp Open vừa tạo. Mở bài học, bắt đầu Quiz, chọn đáp án, chọn **Finish attempt…** và **Submit**, rồi xem điểm và lịch sử. Có thể thử nộp PDF, chấm bằng tài khoản Tutor và xem điểm bằng tài khoản Student với Assignment trên môi trường đó.
 
-### Kịch bản E — Kiểm tra tính bền vững dữ liệu (Restart & Recreate)
-Chạy script kiểm thử tự động:
-```bash
-./scripts/verify-persistence.sh
-```
-**Kết quả kỳ vọng:** Cả 2 pha (`restart` và `recreate` không xóa volume) đều `PASS`: số dòng DB, **giá trị nghiệp vụ đã lưu (`--fingerprint`)**, JWKS, JWT đã cấp trước đó, checksum file PDF tài liệu, checksum file PDF bài nộp và recovery key đều giữ nguyên 100%.
+### Adaptive Learning — đề xuất dựa trên kết quả Quiz
 
-## 6. Danh sách ảnh chụp màn hình cần lưu làm minh chứng
+1. Trên bản seed mới, trước khi nộp thêm Quiz, mở tiến độ `DEMO101` với `student1@demo.lms.test`. Sau khi hoàn thành các bài đủ điều kiện, gợi ý theo trình tự là **Quiz 2 - Objects**.
+2. Mở tiến độ cùng lớp với `student2@demo.lms.test`. Dữ liệu Quiz yếu trong bản seed dẫn tới gợi ý ôn tập **Quiz 1 - Types**. Trên tài khoản còn bài chưa hoàn thành, giao diện ưu tiên tiếp tục bài học kế tiếp.
+3. Dùng tài khoản Tutor để chọn học viên trong **Progress** và đối chiếu tiến độ và mức độ thành thạo theo kỹ năng với hành vi quan sát được.
 
-- [ ] Output lệnh `docker compose --env-file .env.docker ps` (5/5 container `healthy`).
-- [ ] Màn hình Tutor **Quiz Editor** sau khi tạo Quiz, thêm 2 câu hỏi liên tiếp và F5 thành công.
-- [ ] Màn hình Tutor **Quiz Editor** của `Quiz 1` hiển thị banner khóa chỉnh sửa + tab **Attempts**.
-- [ ] Màn hình Học viên tải thành công file PDF (`200 OK` trong DevTools Network), hoàn thành **Quiz 2** đạt `100%`, và mở **Assignment 1**.
-- [ ] Màn hình `/classes/<DEMO101>/progress` của `student2` hiển thị thẻ **Recommended next Quiz** (`Quiz 1`, `Additional practice`, `Control Flow: Weak`, `Variables and Types: Weak`).
-- [ ] Màn hình Admin `/admin/users`, `/admin/content-reports`, `/admin/reports`, `/admin/audit-logs`.
-- [ ] Màn hình từ chối tài khoản `student5@demo.lms.test` (`SUSPENDED`).
-- [ ] Output chạy thành công `scripts/verify-e2e.py` (`67/67`) và `scripts/verify-persistence.sh`.
+### Administrator — vai trò, báo cáo và nhật ký
 
-## 7. Xử lý sự cố thường gặp
+1. Đăng nhập với `admin1@demo.lms.test`. Vào `/admin/users` để xem và lọc vai trò hoặc trạng thái, chẳng hạn `SUSPENDED`.
+2. Mở `/admin/content-reports`, xem chi tiết một báo cáo đã có. Vào `/admin/reports` xem Enrollment, Completion và Assessment. Mở `/admin/audit-logs` và xem chi tiết một bản ghi thay đổi.
+3. Với `student5@demo.lms.test`, xác nhận Central Identity cho đăng nhập nhưng LMS chặn truy cập workspace vì tài khoản LMS đang bị đình chỉ. Kiểm tra **Sign out** vẫn sử dụng được.
 
-- **Cổng `3000` đang bị chiếm trên Windows:** Đổi `FRONTEND_PORT=3001`, `PUBLIC_ORIGIN=http://localhost:3001`, và `APP_RESET_PASSWORD_BASE_URL=http://localhost:3001/reset-password` trong `.env.docker`, sau đó chạy `docker compose --env-file .env.docker up -d --build frontend` và chạy lại `python scripts/seed-demo.py --confirm-demo-seed` (các script tự động đọc `PUBLIC_ORIGIN` mới từ `.env.docker` và cập nhật `redirect_uris` cho client LMS).
-- **Container `lms-instance` khởi động lâu (>60s):** Máy Windows ít RAM có thể cần đợi thêm 15–30s; kiểm tra bằng `docker compose --env-file .env.docker logs -f lms-instance`.
-- **Lỗi `Permission denied` khi chạy script `.sh`:** Chạy `chmod +x scripts/*.sh` hoặc gọi qua `bash scripts/init-docker-env.sh`.
+## 6. Kết quả xác minh và giới hạn
 
-## 8. Tắt hệ thống an toàn
+| Đợt xác minh | Kết quả | Phạm vi |
+| --- | --- | --- |
+| Cài mới Windows trước đây | PASS | Khởi tạo dữ liệu mới, Flyway và năm container healthy ở các phiên bản tại thời điểm đó. |
+| Windows HTTP E2E trước đây | 67/67 | HTTP thật qua gateway Windows. |
+| Seed lặp lại và persistence Windows trước đây | PASS | Seed idempotency và giữ dữ liệu qua restart/recreate. |
+| Release gate trên các bản ứng viên cuối | 77/77 | Quan sát sau khi đối chiếu các lượt kiểm tra tương đương. Các thao tác ghi dùng stack riêng. |
+| Smoke Windows ở đúng commit đã merge | 19/19 | Cập nhật tại chỗ, giữ dữ liệu, kiểm tra bằng Chrome và API thật. |
 
-- **Tắt và GIỮ toàn bộ dữ liệu + khóa ký JWT (khuyên dùng):**
-  ```bash
-  docker compose --env-file .env.docker down
-  ```
-- **Xóa sạch toàn bộ dữ liệu demo để làm lại từ đầu (CHỈ dùng cho môi trường demo):**
-  ```bash
-  docker compose --env-file .env.docker down -v
-  ```
+Các kết quả thuộc những đợt riêng. Đợt smoke cập nhật tại chỗ kế thừa bằng chứng cài mới trước đó. Đối chiếu sau cập nhật khớp số dòng LMS đã kiểm tra, 17/18 dấu vân tay bảng hoặc tập trường, và cả tám file. Vai trò và trạng thái truy cập của chín tài khoản LMS khớp. Dấu vân tay toàn dòng của `lms_user_access` thay đổi sau kiểm tra có đăng nhập. Chưa xác nhận chính xác các trường thay đổi hoặc toàn bộ hai database giống hệt nhau. Xem [giới hạn MVP và bằng chứng phát hành](./deployment-and-demo-guide.md#6-demo-verification-and-release-evidence).
+
+Khi cần tái hiện các bài kiểm tra trước đây, dùng môi trường demo riêng với `python scripts/verify-e2e.py` và `bash scripts/verify-persistence.sh`. Bộ HTTP tạo dữ liệu thử; script persistence restart và recreate dịch vụ. Chỉ chia sẻ kết quả đã lọc, che giá trị bí mật và dữ liệu cá nhân trước khi công bố.
+
+## 7. Xử lý sự cố và dừng an toàn
+
+- Nếu cổng mặc định đã được dùng, chọn origin, cổng và subnet khác ngay khi tạo môi trường demo riêng. Cập nhật origin dựa trên quy trình trong [hướng dẫn triển khai](./deployment-and-demo-guide.md#5-server-deployment-and-administrator-bootstrap).
+- Nếu LMS chưa healthy, kiểm tra `docker compose --env-file .env.docker logs lms-instance` để xem Flyway và trạng thái khởi động. Với lỗi tải Maven, xem mục mirror trong hướng dẫn triển khai.
+- Dừng dịch vụ bằng `docker compose --env-file .env.docker stop` với cùng tên project để giữ volume và các khóa.

@@ -77,7 +77,8 @@ tests cover the real V1-to-V3 migration history, locking, rollback, restart
 persistence, duplicate emails, and web/CLI boundaries. Passing H2 tests alone does
 not establish PostgreSQL concurrency or full servlet integration correctness.
 
-The revised V3 is intended for the unmerged feature-branch migration path. If a
-retained database applied an earlier V3, its checksum differs: preserve the applied
-migration and plan an explicit forward migration before upgrading that database.
-Do not automatically repair Flyway history or reset completed setup.
+If a retained database applied an earlier pre-release V3 with a different checksum,
+preserve its applied migration and setup state. Resolve the history discrepancy
+with an explicit forward migration before upgrading. See the
+[deployment guide](./deployment-and-demo-guide.md#5-server-deployment-and-administrator-bootstrap)
+for the Compose bootstrap command at the verified release baseline.
