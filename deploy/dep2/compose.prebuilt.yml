@@ -1,0 +1,15 @@
+# Apply after the accepted docker-compose.yml. Compose 2.24.4 or newer.
+services:
+  central-identity-db:
+    image: ${DEP1_CI_DB_IMAGE:?set immutable PostgreSQL reference}
+  lms-db:
+    image: ${DEP1_LMS_DB_IMAGE:?set immutable PostgreSQL reference}
+  central-identity:
+    build: !reset null
+    image: ${DEP1_CI_IMAGE:?set immutable Central Identity reference}
+  lms-instance:
+    build: !reset null
+    image: ${DEP1_LMS_IMAGE:?set immutable LMS reference}
+  frontend:
+    build: !reset null
+    image: ${DEP1_FRONTEND_IMAGE:?set immutable frontend reference}

@@ -1,0 +1,48 @@
+services:
+  central-identity-db:
+    platform: linux/amd64
+  lms-db:
+    platform: linux/amd64
+  central-identity:
+    platform: linux/amd64
+    environment:
+      RECOVERY_TRUSTED_PROXIES: ${DEP2_GATEWAY_IP:?run init_release.py}/32
+  lms-instance:
+    platform: linux/amd64
+  frontend:
+    platform: linux/amd64
+    ports: !reset []
+    networks:
+      backend:
+        ipv4_address: ${DEP2_GATEWAY_IP:?run init_release.py}
+    volumes:
+      - ${DEP2_RUNTIME_DIR:?run init_release.py}/gateway-realip.conf:/etc/nginx/conf.d/00-dep2-realip.conf:ro
+  edge:
+    image: ${DEP2_EDGE_IMAGE:?set an immutable nginx reference}
+    platform: linux/amd64
+    restart: unless-stopped
+    depends_on:
+      frontend:
+        condition: service_healthy
+    cpuset: ${DEP1_CPUSET:-0-1}
+    mem_limit: 96m
+    memswap_limit: 96m
+    ports:
+      - "${DEP2_HTTPS_BIND:-0.0.0.0}:443:8443"
+    networks:
+      backend:
+        ipv4_address: ${DEP2_EDGE_IP:?run init_release.py}
+    volumes:
+      - ${DEP2_RUNTIME_DIR:?run init_release.py}/edge.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${DEP2_RUNTIME_DIR:?run init_release.py}/tls/fullchain.pem:/run/tls/fullchain.pem:ro
+      - ${DEP2_RUNTIME_DIR:?run init_release.py}/tls/privkey.pem:/run/tls/privkey.pem:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/edge-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5

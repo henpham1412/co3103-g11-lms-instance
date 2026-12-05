@@ -1,0 +1,18 @@
+{
+  "cold_ready_max_s": 150,
+  "pre_seed_idle_s": 20,
+  "warm_idle_s": 30,
+  "short_stage_s": 25,
+  "sustained_stage_s": 180,
+  "recovery_s": 30,
+  "read_p95_max_ms": 750,
+  "read_p99_max_ms": 1500,
+  "login_and_write_p95_max_ms": 1500,
+  "login_and_write_p99_max_ms": 3000,
+  "unexpected_errors_max": 0,
+  "restarts_max": 0,
+  "oom_kills_max": 0,
+  "swap_thrash_window_samples": 3,
+  "swap_thrash_page_in_and_out_per_s": 256,
+  "pace_s_per_operation": 0.12
+}

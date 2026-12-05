@@ -1,0 +1,16 @@
+{
+  "reference": "criteria-dep1-reference.json",
+  "minimum_sample_count": {"p95": 100, "p99": 1000},
+  "usage": {
+    "read": {"p95_ms": 750, "p99_ms": 1500},
+    "write": {"p95_ms": 1500, "sample_max_ms": 3000}
+  },
+  "burst": {"login": {"p95_ms": 1500, "p99_ms": 3000}},
+  "contention": {"purpose": "security and account-state check only", "unexpected_errors_max": 0},
+  "ready_s_max": 150,
+  "unexpected_errors_max": 0,
+  "soak_seconds": 1800,
+  "consecutive_swap_pressure_samples": 3,
+  "swap_in_and_out_pages_per_second": 256,
+  "burst_arrival_lag_p95_ms_max": 50
+}

@@ -1,0 +1,69 @@
+services:
+  central-identity-db:
+    cpuset: ${DEP1_CPUSET:-0-1}
+    mem_limit: ${DEP1_DB_RAM:?select a budget}
+    memswap_limit: ${DEP1_DB_RAM:?select a budget}
+    shm_size: ${DEP1_DB_SHM:?select a budget}
+    logging: &rotated
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: &postgres
+      - postgres
+      - -c
+      - shared_buffers=${DEP1_PG_BUFFERS:?select a budget}
+      - -c
+      - work_mem=${DEP1_PG_WORK_MEM:?select a budget}
+      - -c
+      - maintenance_work_mem=${DEP1_PG_MAINTENANCE:?select a budget}
+      - -c
+      - max_connections=${DEP1_PG_CONNECTIONS:?select a budget}
+      - -c
+      - effective_cache_size=${DEP1_PG_CACHE_ESTIMATE:?select a budget}
+      - -c
+      - max_parallel_workers_per_gather=0
+    healthcheck: &pg-health
+      interval: 3s
+  lms-db:
+    cpuset: ${DEP1_CPUSET:-0-1}
+    mem_limit: ${DEP1_DB_RAM:?select a budget}
+    memswap_limit: ${DEP1_DB_RAM:?select a budget}
+    shm_size: ${DEP1_DB_SHM:?select a budget}
+    logging: *rotated
+    command: *postgres
+    healthcheck: *pg-health
+  central-identity:
+    cpuset: ${DEP1_CPUSET:-0-1}
+    mem_limit: ${DEP1_CI_RAM:?select a budget}
+    memswap_limit: ${DEP1_CI_RAM_SWAP:?select a budget}
+    logging: *rotated
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -Xms${DEP1_CI_XMS:?select a budget} -Xmx${DEP1_CI_XMX:?select a budget}
+        -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseG1GC
+        -XX:+ExitOnOutOfMemoryError -Xlog:gc
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${DEP1_CI_POOL:?select a budget}
+    healthcheck: &app-health
+      interval: 5s
+  lms-instance:
+    cpuset: ${DEP1_CPUSET:-0-1}
+    mem_limit: ${DEP1_LMS_RAM:?select a budget}
+    memswap_limit: ${DEP1_LMS_RAM_SWAP:?select a budget}
+    logging: *rotated
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -Xms${DEP1_LMS_XMS:?select a budget} -Xmx${DEP1_LMS_XMX:?select a budget}
+        -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseG1GC
+        -XX:+ExitOnOutOfMemoryError -Xlog:gc
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${DEP1_LMS_POOL:?select a budget}
+    healthcheck: *app-health
+  frontend:
+    cpuset: ${DEP1_CPUSET:-0-1}
+    mem_limit: ${DEP1_FRONTEND_RAM:?select a budget}
+    memswap_limit: ${DEP1_FRONTEND_RAM:?select a budget}
+    logging: *rotated
+    healthcheck:
+      interval: 5s
