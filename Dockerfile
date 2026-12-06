@@ -37,6 +37,12 @@ RUN --network=none tar -xJf /tmp/ffmpeg-9.1.tar.xz --strip-components=1 \
  && printf '%s\n' 'FFmpeg 9.1 (LGPL-2.1-or-later)' \
      'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz' 'SHA-256 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433' \
      > /opt/lms-ffprobe/SOURCE
+RUN install -Dm0644 /tmp/ffmpeg-9.1.tar.xz /opt/lms-ffprobe/source/ffmpeg-9.1.tar.xz
+COPY --chmod=0444 Dockerfile /opt/lms-ffprobe/source/build.Dockerfile
+
+# Export the same standalone binary, license and corresponding source for CI.
+FROM scratch AS ffprobe-export
+COPY --from=ffprobe-build /opt/lms-ffprobe/ /
 
 FROM docker.io/library/eclipse-temurin@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
