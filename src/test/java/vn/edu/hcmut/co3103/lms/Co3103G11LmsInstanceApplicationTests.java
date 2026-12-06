@@ -22,7 +22,9 @@ class Co3103G11LmsInstanceApplicationTests {
 
     @Test
     void postgresVersionAndConnectionErrorLoggingPolicyMeetDeploymentContract() {
-        assertThat(jdbcTemplate.queryForObject("SHOW server_version_num", String.class)).isEqualTo("180006");
+        String expectedPostgres = System.getProperty("g11.test.postgres.server-version-num", "180006");
+        assertThat(expectedPostgres).isIn("180006", "180007");
+        assertThat(jdbcTemplate.queryForObject("SHOW server_version_num", String.class)).isEqualTo(expectedPostgres);
         assertThat(jdbcTemplate.queryForObject("SHOW log_error_verbosity", String.class)).isEqualTo("terse");
         assertThat(jdbcTemplate.queryForObject("SHOW log_min_error_statement", String.class)).isEqualTo("panic");
         assertThat(jdbcTemplate.queryForObject("SHOW log_parameter_max_length_on_error", String.class)).isEqualTo("0");

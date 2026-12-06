@@ -1,4 +1,4 @@
-# Native validation plan for independent review
+# DEP-3A native validation for independent review
 
 The first candidate is `c7i-flex.large` with two vCPUs, 4 GiB physical RAM and 4 GiB host swap. Use the reviewed 4 GiB Compose limits with HTTPS ingress and a separate load client. The DEP-1 Windows data remains a container-limit comparison. The native run requires a separate, owner-approved temporary instance and an approved throwaway DNS name. Its deployment and cleanup are separate from the owner's existing EC2 resources.
 
@@ -10,17 +10,35 @@ The first candidate is `c7i-flex.large` with two vCPUs, 4 GiB physical RAM and 4
 
 ## Target and client
 
-On the disposable server, follow the image deployment runbook with a unique `dep2-bench-*` project, fresh private volumes, unshared key files, dedicated subnet and the approved hostname. Pre-pull immutable linux/amd64 digests. Use the exact frontend variant for that hostname. Confirm Ubuntu CPU, RAM, swap, kernel, disk layout and cgroup v2. Record intended image refs and actual architecture. Document any dependency on notification email or file traffic absent from this fixture. Keep the load process on a separate machine and record client CPU and connection headroom. Synchronize client and server clocks. Allow HTTPS only from approved source addresses.
+On the authorized disposable server, follow the [staging deployment runbook](../RUNBOOK.md) with a unique `dep2-bench-*` project, fresh private volumes, unshared key files, dedicated subnet and the approved hostname. Set `LMS`, `DEPLOY`, `RUNTIME`, `PROJECT`, `LOCK` and `APPROVAL` as shown there. Use its `dc` and `release_check` functions. Render using the authorized v4 lock, then pre-pull and inspect the exact linux/amd64 images. Both database services must use the same approved PostgreSQL 18.7 digest (`server_version_num = 180007`). On the separate load client, use `DEPLOY` from the same reviewed LMS revision. Use the exact frontend variant for that hostname. Confirm Ubuntu CPU, RAM, swap, kernel, disk layout and cgroup v2. Record intended image refs and actual architecture. Document any dependency on notification email or file traffic absent from this fixture. Keep the load process on a separate machine and record client CPU and connection headroom. Synchronize client and server clocks. Allow HTTPS only from approved source addresses.
 
 Start the monitor on the Linux target before creating the Compose stack. Use an account with Docker access and access to the container PID and cgroup telemetry. For HotSpot counters, a local privileged read can be required. Keep the monitor within the Linux budget. Stop it only after recording recovery and an exact finish timestamp, before intentional teardown. PostgreSQL is sampled every 15 seconds, cgroups and host counters every five seconds. Events stream continuously, with one capture ID binding the host and lifecycle streams. Across the complete window and each declared stage, host, cgroup and JVM series must cover at least 80% of the expected five-second slots, with gaps no longer than 12 seconds. PostgreSQL has the same coverage floor on its 15-second cadence, with gaps no longer than 32 seconds. These limits include edge gaps at the measurement boundaries. All six expected container IDs must be present, running and healthy throughout each load and recovery stage. Record the elapsed Compose startup separately from the monitor's first healthy sample.
 
 ```bash
-# Target, before Compose startup
-python3 benchmark/monitor.py "$PROJECT" "$EVIDENCE/trial-1/host" --seconds 14400
-# From a second target shell use the runbook's dc command. Record these epochs
-# in the private test notes, and keep the monitor running through recovery.
+# Target, after init_release and preparing images.env.
+set -e
+release_check
+dc pull
+```
+
+In the monitor shell, set `TRIAL` to `trial-1` or `trial-2` and start capture.
+
+```bash
+python3 "$DEPLOY/benchmark/monitor.py" "$PROJECT" "$EVIDENCE/$TRIAL/host" --seconds 14400
+```
+
+In a separate target shell with the same runbook variables and functions, record the start epoch immediately before startup. Keep the monitor running through recovery.
+
+```bash
+set -e
+release_check --inspect-pulled
 date +%s.%N
 dc up -d --no-build --pull never --wait --wait-timeout 150
+for service in central-identity-db lms-db; do
+  version=$(dc exec -T "$service" sh -ec \
+    'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SHOW server_version_num"')
+  test "$version" = 180007
+done
 ```
 
 Run fixture preparation on the target and store its output in a private directory. The command requires matching JWKS, a disposable project with private named volumes, and empty user and class tables. The native default creates 7 independent students, 2 tutors, 1 administrator, 14 classes, 49 enrollments, 30 quizzes and 30 assignments. It includes one byte-verified approximately 2 MiB PDF per primary class and approximately 256 KiB synthetic uploads. Keep both shapes and public metadata fixed between key repeats. Choose a larger authorized fixture before measurement if the launch data requires it. The default represents a small release dataset and excludes multimedia. Transfer the private fixture file to the off-host driver over the approved secure path. It contains synthetic credentials and is excluded from evidence.
@@ -34,7 +52,7 @@ fixture_args=(
   --compose-file "$DEPLOY/compose.prebuilt.yml" --compose-file "$DEPLOY/compose.low-memory.yml"
   --compose-file "$DEPLOY/compose.https.yml"
 )
-python3 benchmark/fixtures.py prepare "${fixture_args[@]}" --provenance "$EVIDENCE/trial-1/provenance.json"
+python3 "$DEPLOY/benchmark/fixtures.py" prepare "${fixture_args[@]}" --provenance "$EVIDENCE/$TRIAL/provenance.json"
 ```
 
 ## Predeclared workload schedule
@@ -46,17 +64,17 @@ On **each of two fresh starts**, use the same pre-pulled digests, fixture shape,
 ```bash
 # Off-host, after copying the private fixture. OUTPUT is trial-1 or trial-2.
 # Keep diagnostics in a separate directory outside the sealed evidence tree.
-python3 benchmark/driver.py usage "$FIXTURE" "$ORIGIN" "$DIAGNOSTICS/usage-1.jsonl" --users 1 --seconds 60 --journeys 0
-python3 benchmark/driver.py usage "$FIXTURE" "$ORIGIN" "$DIAGNOSTICS/usage-5.jsonl" --users 5 --seconds 60 --journeys 0
-python3 benchmark/driver.py usage "$FIXTURE" "$ORIGIN" "$OUTPUT/usage-10.jsonl" --users 10 --seconds 240 --journeys 3
-python3 benchmark/driver.py burst "$FIXTURE" "$ORIGIN" "$OUTPUT/burst.jsonl" --users 10 --waves 100
+python3 "$DEPLOY/benchmark/driver.py" usage "$FIXTURE" "$ORIGIN" "$DIAGNOSTICS/usage-1.jsonl" --users 1 --seconds 60 --journeys 0
+python3 "$DEPLOY/benchmark/driver.py" usage "$FIXTURE" "$ORIGIN" "$DIAGNOSTICS/usage-5.jsonl" --users 5 --seconds 60 --journeys 0
+python3 "$DEPLOY/benchmark/driver.py" usage "$FIXTURE" "$ORIGIN" "$OUTPUT/usage-10.jsonl" --users 10 --seconds 240 --journeys 3
+python3 "$DEPLOY/benchmark/driver.py" burst "$FIXTURE" "$ORIGIN" "$OUTPUT/burst.jsonl" --users 10 --waves 100
 # Run the soak only on the second trial. Slots 0 through 2 were used by its previous stage.
-python3 benchmark/driver.py usage "$FIXTURE" "$ORIGIN" "$OUTPUT/soak.jsonl" --users 10 --seconds 1800 --journeys 8 --slot-offset 3
-python3 benchmark/driver.py contention "$FIXTURE" "$ORIGIN" "$OUTPUT/contention.jsonl" --users 10 --seconds 60
-python3 benchmark/summarize.py "$OUTPUT"/*.jsonl --output "$DIAGNOSTICS/latency-summary.json"
+python3 "$DEPLOY/benchmark/driver.py" usage "$FIXTURE" "$ORIGIN" "$OUTPUT/soak.jsonl" --users 10 --seconds 1800 --journeys 8 --slot-offset 3
+python3 "$DEPLOY/benchmark/driver.py" contention "$FIXTURE" "$ORIGIN" "$OUTPUT/contention.jsonl" --users 10 --seconds 60
+python3 "$DEPLOY/benchmark/summarize.py" "$OUTPUT"/*.jsonl --output "$DIAGNOSTICS/latency-summary.json"
 
 # Target, after contention, before discarding the private fixture.
-python3 benchmark/fixtures.py account-check "${fixture_args[@]}" > "$OUTPUT/account-state.json"
+python3 "$DEPLOY/benchmark/fixtures.py" account-check "${fixture_args[@]}" > "$OUTPUT/account-state.json"
 date +%s.%N
 ```
 
@@ -70,21 +88,31 @@ In each trial, after fixture creation and before the measured workload, use the 
 
 ```bash
 # Off-host. Transfer HANDOFF privately to the target. Keep it outside gate evidence.
-python3 benchmark/probe_https.py client --fixture "$FIXTURE" --origin "$ORIGIN" --output "$HANDOFF"
+python3 "$DEPLOY/benchmark/probe_https.py" client --fixture "$FIXTURE" --origin "$ORIGIN" --output "$HANDOFF"
 # Target, promptly after the client step, with the same disposable Compose arguments.
-python3 benchmark/probe_https.py server "${fixture_args[@]}" --handoff "$HANDOFF" \
+python3 "$DEPLOY/benchmark/probe_https.py" server "${fixture_args[@]}" --handoff "$HANDOFF" \
   --client-egress-ip "$APPROVED_CLIENT_EGRESS_IP" --output "$OUTPUT/https.json"
 ```
 
 ## Seal and evaluate the complete gate
+
+Use the same owner-approved v4 lock and independently recorded SHA-256 for both trials and final admission. The lock binds the published source, OCI index, platform manifest and config digests, and the clean LMS checkout. Retain both PostgreSQL `180007` checks in each trial's fixture provenance. Transfer both sanitized trees off the instance and verify their sealed checksums before the hard shutdown deadline. Recheck [the seven-day evidence limit](../RELEASE_SECURITY.md) at admission.
 
 Keep each trial's `provenance.json`, `window.json`, `host/resources.jsonl`, `host/events.jsonl`, `usage-10.jsonl`, `burst.jsonl` and `https.json` under its corresponding `trial-1/` or `trial-2/` directory. The second trial also requires `soak.jsonl`, `contention.jsonl` and `account-state.json`. Use the same approved image lock, origin and fixture shape, with independent fresh volumes, containers, keys and fixture data. Do not place private fixture JSON, probe handoffs, logs containing personal data, auth tokens or credentials alongside the required gate files.
 
 Record actual epoch seconds in each `window.json`, with fields `start` (just before the cold Compose startup), `finish` (after recovery, before deliberate shutdown), and `recovery` (an object with actual `start` and `finish` timestamps for the quiet interval). Its finish equals the trial finish. Keep at least 60 seconds of recovery after all measured stages. The client records monotonic durations in the raw traffic files and bounded request coverage is checked separately. Seal the evidence after returning both client and host files and stopping the monitor gracefully.
 
 ```bash
-python3 benchmark/evaluate_release.py "$EVIDENCE" --seal
-python3 benchmark/evaluate_release.py "$EVIDENCE"
+set -e
+: "${LOCK:?Set the approved v4 release lock path}" "${APPROVAL:?Set the owner-approved lock SHA-256}"
+python3 "$DEPLOY/benchmark/evaluate_release.py" "$EVIDENCE" --seal \
+  --release-lock "$LOCK" --approval-sha256 "$APPROVAL"
+python3 "$DEPLOY/benchmark/evaluate_release.py" "$EVIDENCE" \
+  --release-lock "$LOCK" --approval-sha256 "$APPROVAL"
 ```
 
 Only the complete evaluator can establish a native gate result. Short or read-only traces, a missing independent trial, an incomplete soak, missing telemetry, mismatched digests and fixture provenance, and missing security checks leave the gate blocked.
+
+## Historical DEP-2
+
+The DEP-2 plan used PostgreSQL 18.6 and pre-v4 diagnostics. Use the historical checkout and evidence to interpret those results. A checksum-only seal without the lock does not evaluate admission. The current evaluator requires the approved v4 lock and approval hash.

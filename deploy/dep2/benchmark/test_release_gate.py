@@ -115,8 +115,11 @@ class ReleaseGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "measured duration"):
                 measured_stage(path,POLICY,info,"usage",240)
             (root/"evidence-sha256.json").write_text("{}")
-            with self.assertRaisesRegex(ValueError, "evidence file set"):
+            with self.assertRaisesRegex(ValueError, "owner-approved v4 security lock"):
                 evaluate_release(root,POLICY)
+            # A loaded lock must not let the incomplete evidence reach trial evaluation.
+            with self.assertRaisesRegex(ValueError, "evidence file set"):
+                evaluate_release(root,POLICY,lock={})
 
     def test_long_read_only_stage_cannot_substitute_for_write_journeys(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -178,6 +178,8 @@ def provenance(seed, args, fixture):
         images[container["name"]] = {
             "container_id": container["id"], "local_image_id": container["local_image_id"],
             "ref": container["ref"], "platform": descriptor["Os"]+"/"+descriptor["Architecture"],
+            "running_platform_manifest": (docker_json("inspect", container["id"])[0]
+                                          .get("ImageManifestDescriptor") or {}).get("digest"),
             "source": labels.get("org.opencontainers.image.source"),
             "revision": labels.get("org.opencontainers.image.revision"),
             "frontend_origin": labels.get("io.co3103.frontend.public-origin"),
@@ -193,6 +195,11 @@ def provenance(seed, args, fixture):
                           "slots_per_tutor": args.slots, "background_classes": args.background_classes,
                           "download_bytes": fixture["download_bytes"], "upload_kib": args.upload_kib,
                           "pdf_sha256": fixture["pdf_sha256"]},
+        "postgres_server_versions": {
+            db: int(compose_run(seed.COMPOSE, "exec", "-T", db, "sh", "-c",
+                                'psql -XAt -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SHOW server_version_num"'))
+            for db in ("central-identity-db", "lms-db")
+        },
         "images": images, "volumes": [{"name": volume["Name"], "created_at": volume["CreatedAt"]}
                                        for volume in sorted(volumes, key=lambda item: item["Name"])],
     }
