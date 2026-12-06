@@ -71,7 +71,7 @@ jobs:
         run: chmod +x mvnw
 
       - name: Run Maven build and tests
-        run: ./mvnw --batch-mode --no-transfer-progress clean verify
+        run: ./mvnw --batch-mode --no-transfer-progress -Dg11.test.jvm.args="-Xmx768m -XX:+UseG1GC" clean verify
 
       - name: Verify PostgreSQL constraint diagnostics omit profile data
         if: always()

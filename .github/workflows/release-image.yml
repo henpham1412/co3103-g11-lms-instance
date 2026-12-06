@@ -3,6 +3,10 @@ name: Publish accepted lms-instance image
 on:
   workflow_dispatch:
     inputs:
+      approved_source_sha:
+        description: 'Exact reviewed commit of the main workflow dispatch'
+        required: true
+        type: string
       confirmation:
         description: 'Enter publish-reviewed to authorize this dispatch'
         required: true
@@ -23,8 +27,15 @@ jobs:
       group: ghcr-release
       cancel-in-progress: false
     env:
-      APPLICATION_SHA: 3a20b18aff083af06aa98ccb29e45f6e49ba7e26
+      APPLICATION_SHA: ${{ inputs.approved_source_sha }}
     steps:
+      - name: Verify the approved source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APPLICATION_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$APPLICATION_SHA" = "$GITHUB_SHA"
+
       - name: Checkout the accepted runtime source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

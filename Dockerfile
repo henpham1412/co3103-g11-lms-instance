@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM eclipse-temurin:25-jdk AS build
+FROM docker.io/library/eclipse-temurin@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS build
 # Maven Wrapper distribution (MVNW_REPOURL) and dependency downloads (settings.xml mirror) are
 # independently configurable. Both default to Maven Central; set the build args for a mirror.
 # The pinned SHA-256 of apache-maven-3.9.12-bin.tar.gz (the Linux wrapper download; verified against archive.apache.org SHA-512)
@@ -19,15 +19,34 @@ COPY src src
 RUN --mount=type=cache,target=/root/.m2 sh ./mvnw -B -q -s /root/maven-settings.xml --strict-checksums -DskipTests package \
  && cp target/*.jar /workspace/app.jar
 
-FROM eclipse-temurin:25-jre
-# ffmpeg provides ffprobe, which MaterialContentValidator requires for MP4/WebM validation.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl \
+# Source signature and digest verification are recorded in deploy/dep2/FFPROBE.md.
+FROM docker.io/library/eclipse-temurin@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS ffprobe-build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc make libc6-dev nasm xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz /tmp/ffmpeg-9.1.tar.xz
+WORKDIR /src
+RUN --network=none tar -xJf /tmp/ffmpeg-9.1.tar.xz --strip-components=1 \
+ && ./configure --prefix=/opt/lms-ffprobe --disable-autodetect --disable-network \
+     --disable-programs --enable-ffprobe --disable-doc --disable-debug \
+     --disable-avdevice --disable-muxers --disable-encoders --disable-filters \
+     --disable-demuxers --enable-demuxer=mov,matroska \
+     --disable-protocols --enable-protocol=file \
+ && make -j2 ffprobe \
+ && install -Dm0755 ffprobe /opt/lms-ffprobe/bin/ffprobe \
+ && install -Dm0644 COPYING.LGPLv2.1 /opt/lms-ffprobe/COPYING.LGPLv2.1 \
+ && printf '%s\n' 'FFmpeg 9.1 (LGPL-2.1-or-later)' \
+     'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz' 'SHA-256 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433' \
+     > /opt/lms-ffprobe/SOURCE
+
+FROM docker.io/library/eclipse-temurin@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home app \
  && mkdir -p /data/lms-files /data/class-thumbnails /data/assignment-files && chown -R app:app /data
 WORKDIR /app
 COPY --from=build /workspace/app.jar /app/app.jar
-ENV LMS_FFPROBE_EXECUTABLE=/usr/bin/ffprobe \
+COPY --from=ffprobe-build /opt/lms-ffprobe /opt/lms-ffprobe
+ENV LMS_FFPROBE_EXECUTABLE=/opt/lms-ffprobe/bin/ffprobe \
     LMS_STORAGE_LOCAL_DIRECTORY=/data/lms-files \
     LMS_CLASS_THUMBNAIL_DIRECTORY=/data/class-thumbnails \
     LMS_STORAGE_ASSIGNMENTS_DIRECTORY=/data/assignment-files \

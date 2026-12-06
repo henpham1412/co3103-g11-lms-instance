@@ -9,6 +9,7 @@ import re
 
 from evaluate_host import SERVICES, evaluate, records
 from summarize import summarize
+from release_lock import read_approved_lock
 
 KEY = re.compile(r"[a-f0-9]{64}")
 SECRET = re.compile(rb"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{20,}", re.I)
@@ -131,7 +132,12 @@ def verify_burst(path, policy, provenance):
     return window
 
 
-def verify_provenance(info):
+def verify_provenance(info, lock=None):
+    if lock:
+        require(info["origin"] == lock["origin"] and info["postgres_server_versions"] ==
+                dict.fromkeys(("central-identity-db", "lms-db"), lock["postgres_server_version_num"]),
+                "Native origin or PostgreSQL server versions differ from the approved release")
+    revisions = {name: lock["services"][name]["runtime_sha"] for name in REVISIONS} if lock else REVISIONS
     for key in ("jwks_sha256", "fixture_sha256", "host_marker"):
         require(KEY.fullmatch(info[key]), f"invalid provenance {key}")
     require(re.fullmatch(r"dep2-bench-[a-z0-9][a-z0-9-]{3,48}", info["project"])
@@ -144,13 +150,25 @@ def verify_provenance(info):
     require(set(info["images"]) == SERVICES, "incomplete running image provenance")
     for service, image in info["images"].items():
         repo = (f"ghcr.io/henpham1412/co3103-g11-{service}" if service in REVISIONS else
-                "docker.io/nginxinc/nginx-unprivileged" if service == "edge" else "docker.io/library/postgres")
+                ("docker.io/nginx/nginx-unprivileged" if lock else "docker.io/nginxinc/nginx-unprivileged")
+                if service == "edge" else "docker.io/library/postgres")
+        if lock:
+            repo = lock["services"][service]["reference"].rpartition("@")[0]
         require(re.fullmatch(re.escape(repo) + r"@sha256:[a-f0-9]{64}", image["ref"]) and
                 re.fullmatch(r"sha256:[a-f0-9]{64}", image["local_image_id"]) and
                 KEY.fullmatch(image["container_id"]) and image["platform"] == "linux/amd64",
                 f"invalid image digest or platform for {service}")
+        if lock:
+            expected = lock["services"][service]
+            engine_id = image["local_image_id"]
+            verified = engine_id == expected["config_digest"] or (
+                engine_id in (expected["index_digest"], expected["platform_digest"]) and
+                image.get("running_platform_manifest") == expected["platform_digest"]
+            )
+            require(image["ref"] == expected["reference"] and verified,
+                    f"{service} did not run the owner-approved image")
         if service in REVISIONS:
-            require(image["revision"] == REVISIONS[service]
+            require(image["revision"] == revisions[service]
                     and image["source"] == f"https://github.com/henpham1412/co3103-g11-{service}",
                     f"source revision mismatch for {service}")
     frontend = info["images"]["frontend"]
@@ -166,9 +184,9 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def verify_trial(path, policy, extended):
+def verify_trial(path, policy, extended, lock=None):
     info = read(path / "provenance.json")
-    verify_provenance(info)
+    verify_provenance(info, lock)
     capture = read(path / "window.json")
     start, finish = capture["start"], capture["finish"]
     windows = [verify_usage(path / "usage-10.jsonl", policy, info, 240, 3, 0),
@@ -205,10 +223,11 @@ def verify_trial(path, policy, extended):
     return info, finish, start
 
 
-def evaluate_release(root, policy):
+def evaluate_release(root, policy, lock=None):
+    require(lock is not None, "Native admission requires the owner-approved v4 security lock")
     require(read(root / "evidence-sha256.json") == evidence_index(root), "sealed evidence digest mismatch")
-    first, first_end, _ = verify_trial(root / "trial-1", policy, False)
-    second, _, second_start = verify_trial(root / "trial-2", policy, True)
+    first, first_end, _ = verify_trial(root / "trial-1", policy, False, lock)
+    second, _, second_start = verify_trial(root / "trial-2", policy, True, lock)
     require(first_end <= second_start and all(first[field] != second[field] for field in
             ("project", "fixture_sha256", "jwks_sha256")), "trials are not independently fresh")
     require(not ({v["name"] for v in first["volumes"]} & {v["name"] for v in second["volumes"]})
@@ -225,16 +244,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--seal", action="store_true", help="Write checksums only. This does not evaluate evidence.")
+    parser.add_argument("--release-lock", type=Path)
+    parser.add_argument("--approval-sha256")
     args = parser.parse_args()
     criteria = read(Path(__file__).with_name("criteria-native.json"))
     try:
+        require(bool(args.release_lock) == bool(args.approval_sha256), "Supply both release lock and owner approval hash")
+        lock = read_approved_lock(args.release_lock, args.approval_sha256) if args.release_lock else None
         if args.seal:
             checksums = evidence_index(args.evidence)
             with (args.evidence / "evidence-sha256.json").open("x", encoding="utf-8") as output:
                 json.dump(checksums, output, indent=2)
             print("Evidence checksums written. Release gate not evaluated.")
         else:
-            print(json.dumps(evaluate_release(args.evidence, criteria), indent=2))
+            print(json.dumps(evaluate_release(args.evidence, criteria, lock), indent=2))
     except (KeyError, IndexError, TypeError, ValueError, OSError) as error:
         reason = str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError) else type(error).__name__
         print(json.dumps({"verdict": "release_gate_blocked", "reason": reason}, indent=2))

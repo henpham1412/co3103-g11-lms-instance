@@ -78,6 +78,16 @@ python3 benchmark/probe_https.py server "${fixture_args[@]}" --handoff "$HANDOFF
 
 ## Seal and evaluate the complete gate
 
+For a DEP-3A replacement release, use the independently reviewed, owner-approved
+lock and its separately recorded SHA-256. Render and inspect the actual digest-only
+images with `check_release.py --release-lock "$LOCK" --approval-sha256 "$APPROVAL"`.
+Retain both PostgreSQL `180007` checks in each trial's fixture provenance. Supply the
+same flags to both the seal and evaluation calls below. The no-lock commands are
+for the historical DEP-2 workflow. The replacement lock must bind the published
+application source, OCI index and platform config digests and the LMS checkout.
+Transfer both sanitized trees off the instance and verify their sealed checksums
+before the hard shutdown deadline.
+
 Keep each trial's `provenance.json`, `window.json`, `host/resources.jsonl`, `host/events.jsonl`, `usage-10.jsonl`, `burst.jsonl` and `https.json` under its corresponding `trial-1/` or `trial-2/` directory. The second trial also requires `soak.jsonl`, `contention.jsonl` and `account-state.json`. Use the same approved image lock, origin and fixture shape, with independent fresh volumes, containers, keys and fixture data. Do not place private fixture JSON, probe handoffs, logs containing personal data, auth tokens or credentials alongside the required gate files.
 
 Record actual epoch seconds in each `window.json`, with fields `start` (just before the cold Compose startup), `finish` (after recovery, before deliberate shutdown), and `recovery` (an object with actual `start` and `finish` timestamps for the quiet interval). Its finish equals the trial finish. Keep at least 60 seconds of recovery after all measured stages. The client records monotonic durations in the raw traffic files and bounded request coverage is checked separately. Seal the evidence after returning both client and host files and stopping the monitor gracefully.

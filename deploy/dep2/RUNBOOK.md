@@ -61,3 +61,7 @@ Repository visibility and package visibility are separate. Check the intended pa
 5. To restore, use the same PostgreSQL major version and recreated role/database metadata. Restore both custom dumps with `pg_restore --exit-on-error` into fresh databases. Restore file volumes before opening the app and set expected UID/GID 10001 for LMS paths. Check Flyway history, authentication, audit rows, grades and PDF checksums. Keep source backups and failed volumes until retention and sign-off allow disposal.
 
 For future authorized Git writes, verify both `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` in each repository. This review uses local uncommitted files.
+
+## Reviewed replacement and derivative admission
+
+Use the v4 release lock and its sealed registry evidence for all staging admission. Follow the [replacement and derivative release procedure](RELEASE_SECURITY.md).
