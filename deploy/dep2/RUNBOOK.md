@@ -1,10 +1,10 @@
-# Image-based deployment review
+# DEP-3A staging deployment runbook
 
-Use the LMS release checkout at the reviewed deployment revision, with the new files prepared for independent review under `deploy/dep2`. Keep the accepted `docker-compose.yml` as the first file. The overlays replace source builds with image references, apply the reviewed 4 GiB profile, and make a dedicated HTTPS proxy the only published service.
+Staging remains on hold until separately authorized. Use the clean LMS checkout recorded in the owner-approved v4 release lock. The `deploy/dep2` directory name is retained for compatibility. Keep the accepted `docker-compose.yml` as the first file. The overlays replace source builds with image references, apply the reviewed 4 GiB profile, and make a dedicated HTTPS proxy the only published service.
 
-## Prepare an image lock
+## Prepare the v4 release lock
 
-For each app take the `name@sha256:…` reference from its authorized workflow summary. Record the accepted runtime SHA, tree hash, release workflow SHA and run URL, image manifest digest and platform manifest digest, and public frontend origin and client ID. Use independently approved linux/amd64 PostgreSQL 18.6 and unprivileged nginx digests. Both databases can use the same PostgreSQL 18.6 digest. Retain the lock and any previous release lock without secrets. Preserve the actual digest record after registry verification and before touching a target host. [Docker build metadata](https://docs.docker.com/reference/cli/docker/buildx/build/)
+Build the owner-approved `g11-staging-release-v4` lock using the [replacement and derivative release procedure](RELEASE_SECURITY.md). Bind exact published linux/amd64 image references, OCI index, platform manifest and config digests, source revisions and independent security evidence. Use the same approved PostgreSQL 18.7 image digest for both database services (`server_version_num = 180007`) and the approved unprivileged nginx digest. Keep `release-evidence/` next to the lock, the owner's separately recorded SHA-256 available, and `images.env` populated from the exact approved references. Preserve previous release records separately. [Docker build metadata](https://docs.docker.com/reference/cli/docker/buildx/build/)
 
 The frontend must be built after choosing the deployment hostname. The accepted Vite bundle uses relative API paths and an exact static OAuth redirect equal to `https://<hostname>/`. Changing the hostname requires rebuilding the frontend, issuing new TLS material, registering the new redirect and aligning the Identity issuer and LMS origin. Use a different frontend digest for the temporary benchmark hostname if it differs from production. The same backend digest can be used for both.
 
@@ -13,9 +13,13 @@ The frontend must be built after choosing the deployment hostname. The accepted 
 Use an approved amd64 Ubuntu host with cgroup v2, Docker Engine and a Compose version supporting `!reset`. Install prebuilt images. Allocate 4 GiB host swap, use conservative swappiness, and leave the approximately 1,664 MiB outside the six container caps for Ubuntu, Docker and monitoring. Use an encrypted initial 30 GiB gp3 volume and size additional storage from actual data and rollback-retention needs. Restrict inbound HTTPS to the approved audience while validating and administer the host through the approved access path. Keep the Docker socket private.
 
 ```bash
-# LMS is a fresh release checkout. RUNTIME is a fresh owner-controlled absolute path.
+# Run only in a separately authorized release window. Set LMS to the clean release checkout.
+# RUNTIME is a fresh owner-controlled absolute path. LOCK is the approved v4 JSON path.
+# APPROVAL is the independently supplied SHA-256 of that lock, separate from its contents.
+set -e
+: "${LOCK:?Set the approved v4 release lock path}" "${APPROVAL:?Set the owner-approved lock SHA-256}"
 python3 "$LMS/deploy/dep2/init_release.py" "$LMS" "$RUNTIME" "$HOSTNAME_FOR_RELEASE"
-# Put the reviewed digest-only image lock at $RUNTIME/images.env.
+# Put the exact approved digest references in $RUNTIME/images.env.
 # Install a matching fullchain.pem and privkey.pem under $RUNTIME/tls/.
 DEPLOY="$LMS/deploy/dep2"
 PROJECT=g11-release
@@ -25,12 +29,20 @@ dc() {
     --env-file "$DEPLOY/budget-4.env" -f "$LMS/docker-compose.yml" \
     -f "$DEPLOY/compose.prebuilt.yml" -f "$DEPLOY/compose.low-memory.yml" -f "$DEPLOY/compose.https.yml" "$@"
 }
-python3 "$DEPLOY/check_release.py" --lms "$LMS" --runtime "$RUNTIME/deployment.env" \
-  --images "$RUNTIME/images.env" --project "$PROJECT"
+release_check() {
+  python3 "$DEPLOY/check_release.py" --lms "$LMS" --runtime "$RUNTIME/deployment.env" \
+    --images "$RUNTIME/images.env" --project "$PROJECT" \
+    --release-lock "$LOCK" --approval-sha256 "$APPROVAL" "$@"
+}
+release_check
 dc pull
-python3 "$DEPLOY/check_release.py" --lms "$LMS" --runtime "$RUNTIME/deployment.env" \
-  --images "$RUNTIME/images.env" --project "$PROJECT" --inspect-pulled
+release_check --inspect-pulled
 dc up -d --no-build --pull never --wait --wait-timeout 150
+for service in central-identity-db lms-db; do
+  version=$(dc exec -T "$service" sh -ec \
+    'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SHOW server_version_num"')
+  test "$version" = 180007
+done
 ```
 
 Keep the environment and TLS/signing-key parent directories owner-only. Allow just the fixed unprivileged container UID to read the individually mounted TLS files, for example via group ownership and mode 0640. Never place those files in a Docker build context or release archive. Use the private host configuration for SMTP if the release calls for password recovery email. A file mount picks up content according to bind-mount semantics, so recreate the edge container after replacing certificate files. Confirm expiry and renewal separately.
@@ -56,12 +68,10 @@ Repository visibility and package visibility are separate. Check the intended pa
 
 1. Before a release window, save the current image lock, deployment version, recommended CPU/swap state and database migration history. Confirm free disk headroom and verify a recent restoration onto separate volumes.
 2. Take a consistent backup during a maintenance window. With `umask 077`, stop edge, frontend, Identity and LMS writers in the selected project. Leave both databases running. Use `dc exec -T central-identity-db sh -c 'exec pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"'` and the equivalent LMS command to stream private logical backups to an owner-only backup directory. Record stable dump checksums. Use `dc cp` to copy `/data/lms-files`, `/data/class-thumbnails` and `/data/assignment-files` from the stopped LMS container. Preserve file ownership and verify expected files and checksums. Store signing/recovery keys and runtime configuration separately in encrypted backup storage. Keep approved certificate and external credential recovery procedures distinct. Audit data remains in the database backups.
-3. Pull the candidate digest set, verify labels, run the reviewed compatibility and smoke checks, and resume write traffic only after confirming readiness and migration success. Retain the previous images, backups and environment during the rollback window. Log rotation bounds container stdout/stderr. The database audit rows use their normal persistence policy.
-4. For an image-only rollback, reapply the previous digest lock with the same project and volumes only if the database schema and data are compatible with the old application. Flyway does not automatically undo newer migrations. If an incompatible migration ran, stop writers, preserve the failed state, and restore the coordinated pre-update databases and LMS files into **new volumes** with the old digest set. Restore the matching keys and client configuration. Validate before switching traffic. This recovery can lose writes accepted after the backup, so agree the recovery point and reconcile affected writes before reopening.
+3. Set `LOCK`, `APPROVAL` and `images.env` to the new approved v4 release. Run `release_check` before `dc pull`, then `release_check --inspect-pulled` before recreating services. Run the reviewed compatibility and smoke checks, verify both PostgreSQL version values, and resume write traffic only after confirming readiness and migration success. Retain the previous images, backups and environment during the rollback window. Log rotation bounds container stdout/stderr. The database audit rows use their normal persistence policy.
+4. For an image-only rollback, use a current owner-approved v4 lock for the previous digest set and repeat both release checks with the same project and volumes. Confirm database schema and data compatibility with the old application before recreating any service. Flyway does not automatically undo newer migrations. If an incompatible migration ran, stop writers, preserve the failed state, and restore the coordinated pre-update databases and LMS files into **new volumes** with the old digest set. Restore the matching keys and client configuration. Validate before switching traffic. This recovery can lose writes accepted after the backup, so agree the recovery point and reconcile affected writes before reopening.
 5. To restore, use the same PostgreSQL major version and recreated role/database metadata. Restore both custom dumps with `pg_restore --exit-on-error` into fresh databases. Restore file volumes before opening the app and set expected UID/GID 10001 for LMS paths. Check Flyway history, authentication, audit rows, grades and PDF checksums. Keep source backups and failed volumes until retention and sign-off allow disposal.
 
-For future authorized Git writes, verify both `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` in each repository. This review uses local uncommitted files.
+## Historical DEP-2
 
-## Reviewed replacement and derivative admission
-
-Use the v4 release lock and its sealed registry evidence for all staging admission. Follow the [replacement and derivative release procedure](RELEASE_SECURITY.md).
+The original DEP-2 review used PostgreSQL 18.6 and could render a diagnostic Compose model without a release lock. Those instructions are retained in Git history for interpreting historical evidence. DEP-3A staging admission requires PostgreSQL 18.7, the approved v4 lock and its independent owner approval hash.

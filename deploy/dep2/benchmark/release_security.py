@@ -1,5 +1,5 @@
 """Verify independent registry and security evidence for an owner-approved release."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
@@ -9,6 +9,8 @@ TRACKED_MEDIA = "CVE-2026-40962::ffprobe-runtime"
 TRACKED_GOSU = "CVE-2026-39824::golang.org/x/sys"
 IDENTITY = ("reference", "index_digest", "platform_digest", "config_digest")
 SEVERITIES = {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
+# A weekly review window limits the age of vulnerability intelligence at admission.
+MAX_SECURITY_EVIDENCE_AGE = timedelta(days=7)
 
 
 def require(condition, message):
@@ -61,6 +63,10 @@ def validate_security(root, role, row, review, decision, published_at):
     now = datetime.now(timezone.utc)
     require((published_at is None or published_at <= verified) and verified <= scanned <= reviewed <= now,
             "Registry scan freshness does not match publication and independent review")
+    for label, timestamp in (("Security review", reviewed), ("Registry scan", scanned),
+                             ("Registry verification", verified)):
+        require(now - timestamp <= MAX_SECURITY_EVIDENCE_AGE,
+                f"{label} exceeds the {MAX_SECURITY_EVIDENCE_AGE.days}-day evidence age limit for {role}")
     findings = {}
     required = set()
     for finding in report["findings"]:
