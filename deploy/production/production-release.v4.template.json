@@ -1,0 +1,33 @@
+{
+  "schema": "g11-production-release-v4",
+  "scope": "production",
+  "deployment_approval": "pending",
+  "security_admission": "pending",
+  "origin": "https://g11lms.app",
+  "oauth_redirect": "https://g11lms.app/",
+  "issuer": "https://g11lms.app/identity",
+  "api_routes": {
+    "identity": "/identity/api/v1",
+    "lms": "/lms/api/v1"
+  },
+  "postgres_server_version_num": 180007,
+  "deployment_sha": null,
+  "deployment_tree": null,
+  "native_evidence_sha256": "7562007a8d8998eacdd12f7dee0c093740504d8c269a626cbb0b5d2aa3cf00f0",
+  "production_impact_review": null,
+  "services": {},
+  "security_review": {
+    "scope": "production",
+    "independent_review_id": null,
+    "owner_approval_id": null,
+    "reviewed_utc": null,
+    "unresolved_actionable": null,
+    "images": {}
+  },
+  "postgres_gosu": {
+    "evidence_sha256": null
+  },
+  "frontend_bundle_audit": {
+    "evidence_sha256": null
+  }
+}
