@@ -18,10 +18,28 @@ RUN /build/go/bin/go version \
     && grep -E 'github\.com/moby/sys/user[[:space:]]+v0\.4\.1[[:space:]]' /build/output/gosu-build-info.txt \
     && sha256sum /build/output/gosu
 
-FROM ghcr.io/henpham1412/co3103-g11-lms-instance-postgres@sha256:89327ec099bd510571c0aade07850b82a717f1d0a306ef1cd334df36dc107f78
+FROM ghcr.io/henpham1412/co3103-g11-lms-instance-postgres@sha256:89327ec099bd510571c0aade07850b82a717f1d0a306ef1cd334df36dc107f78 AS reviewed_runtime
 ENV GOSU_VERSION=1.20
 COPY --from=gosu-build --chmod=0755 /build/output/gosu /usr/local/bin/gosu
 COPY --from=gosu-build /build/src/LICENSE /usr/share/doc/gosu/LICENSE
 RUN /usr/local/bin/gosu --version \
     && /usr/local/bin/gosu postgres true \
     && test "$(postgres --version)" = "postgres (PostgreSQL) 18.7"
+
+# Local review proposal. Copy the assembled rootfs without carrying parent layer history.
+FROM scratch
+COPY --from=reviewed_runtime / /
+ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ENV GOSU_VERSION="1.20"
+ENV LANG="en_US.utf8"
+ENV PG_MAJOR="18"
+ENV PG_VERSION="18.7"
+ENV PG_SHA256="441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd"
+ENV DOCKER_PG_LLVM_DEPS="llvm21-dev 		clang21"
+ENV PGDATA="/var/lib/postgresql/18/docker"
+WORKDIR /
+VOLUME ["/var/lib/postgresql"]
+EXPOSE 5432/tcp
+STOPSIGNAL SIGINT
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["postgres"]
