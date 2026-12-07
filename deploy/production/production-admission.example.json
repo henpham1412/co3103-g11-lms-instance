@@ -1,0 +1,39 @@
+{
+  "schema": "g11-production-handoff-v1",
+  "scope": "production",
+  "version": "OWNER-SELECTED",
+  "origin": "https://g11lms.app",
+  "oauth_redirect": "https://g11lms.app/",
+  "frontend_build_origin": "https://g11lms.app",
+  "deployment": {
+    "commit": null,
+    "tree": null
+  },
+  "native": {
+    "verdict": "release_gate_pass",
+    "evidence_sha256": "7562007a8d8998eacdd12f7dee0c093740504d8c269a626cbb0b5d2aa3cf00f0",
+    "production_impact_review": null
+  },
+  "production_security": {
+    "verdict": "PENDING",
+    "scope": "production",
+    "exceptions": [],
+    "independent_review_id": null,
+    "evidence_sha256": null,
+    "reviewed_utc": null,
+    "earliest_evidence_expiry_utc": null,
+    "gosu": {
+      "status": "PENDING",
+      "image_reference": null,
+      "binary_sha256": null
+    }
+  },
+  "images": {
+    "central-identity": null,
+    "lms-instance": null,
+    "frontend": null,
+    "edge": null,
+    "central-identity-db": null,
+    "lms-db": null
+  }
+}

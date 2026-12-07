@@ -1,5 +1,27 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM docker.io/library/postgres@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
-RUN apk add --no-cache --upgrade \
-    busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
-    libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 libxml2=2.13.9-r5
+# Production proposal only. The output requires new exact-artifact admission.
+FROM ghcr.io/henpham1412/co3103-g11-lms-instance-postgres@sha256:89327ec099bd510571c0aade07850b82a717f1d0a306ef1cd334df36dc107f78 AS gosu-build
+
+ADD --checksum=sha256:7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 https://go.dev/dl/go1.27.4.linux-amd64.tar.gz /tmp/go.tar.gz
+ADD --checksum=sha256:2b70da8a5480fafedc16bb1fc91b572f064d03df736cbd91a616af2f1b66ab51 https://codeload.github.com/tianon/gosu/tar.gz/29b939aa5bd4dc588af765b8248f6e39150d2565 /tmp/gosu.tar.gz
+RUN mkdir -p /build/src /build/output \
+    && tar -xzf /tmp/go.tar.gz -C /build \
+    && tar -xzf /tmp/gosu.tar.gz --strip-components=1 -C /build/src
+WORKDIR /build/src
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+RUN /build/go/bin/go version \
+    && /build/go/bin/go mod download \
+    && /build/go/bin/go mod verify \
+    && /build/go/bin/go build -mod=readonly -trimpath -buildvcs=false -o /build/output/gosu . \
+    && /build/go/bin/go version -m /build/output/gosu > /build/output/gosu-build-info.txt \
+    && grep -F go1.27.4 /build/output/gosu-build-info.txt \
+    && grep -E 'github\.com/moby/sys/user[[:space:]]+v0\.4\.1[[:space:]]' /build/output/gosu-build-info.txt \
+    && sha256sum /build/output/gosu
+
+FROM ghcr.io/henpham1412/co3103-g11-lms-instance-postgres@sha256:89327ec099bd510571c0aade07850b82a717f1d0a306ef1cd334df36dc107f78
+ENV GOSU_VERSION=1.20
+COPY --from=gosu-build --chmod=0755 /build/output/gosu /usr/local/bin/gosu
+COPY --from=gosu-build /build/src/LICENSE /usr/share/doc/gosu/LICENSE
+RUN /usr/local/bin/gosu --version \
+    && /usr/local/bin/gosu postgres true \
+    && test "$(postgres --version)" = "postgres (PostgreSQL) 18.7"

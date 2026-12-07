@@ -49,10 +49,12 @@ def require_approved_checkout(lms, deploy, lock):
             require(blob == row["workflow_git_blob"], f"Derivative workflow file differs for {service}")
 
 
-def check(args):
+def check(args, *, admitted_lock=None):
     deploy = Path(__file__).resolve().parent
     require(bool(args.release_lock) == bool(args.approval_sha256), "Supply both release lock and owner approval hash")
-    lock = read_approved_lock(args.release_lock, args.approval_sha256) if args.release_lock else None
+    require(admitted_lock is None or (not args.release_lock and admitted_lock.get("schema") == "g11-production-release-v4"),
+            "Production verification requires the separately admitted production lock")
+    lock = read_approved_lock(args.release_lock, args.approval_sha256) if args.release_lock else admitted_lock
     if lock:
         require_approved_checkout(args.lms, deploy, lock)
     revisions = {name: lock["services"][name]["runtime_sha"] for name in APPLICATIONS} if lock else APPLICATIONS

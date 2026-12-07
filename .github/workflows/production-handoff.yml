@@ -1,0 +1,72 @@
+name: Approve immutable production handoff
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact reviewed release version
+        required: true
+        type: string
+      production_origin:
+        description: Owner-approved HTTPS origin
+        required: true
+        type: string
+      deployment_sha:
+        description: Exact reviewed production deployment checkout
+        required: true
+        type: string
+      production_record_sha256:
+        description: Owner-approved production admission record SHA-256
+        required: true
+        type: string
+      native_evidence_sha256:
+        description: SHA-256 of the independently reviewed passing native evidence
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: production-handoff
+  cancel-in-progress: false
+
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
+  RELEASE_ORIGIN: ${{ inputs.production_origin }}
+  RELEASE_SOURCE_SHA: ${{ inputs.deployment_sha }}
+  RELEASE_RECORD_SHA256: ${{ inputs.production_record_sha256 }}
+  RELEASE_NATIVE_SHA256: ${{ inputs.native_evidence_sha256 }}
+
+jobs:
+  confirm-policy:
+    if: github.ref == 'refs/heads/main' && github.actor == 'henpham1412'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 deploy/production/production_handoff.py verify-policy
+
+  approve-handoff:
+    needs: confirm-policy
+    if: github.ref == 'refs/heads/main' && github.actor == 'henpham1412'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 deploy/production/production_handoff.py verify-policy
+      - run: python3 deploy/production/production_handoff.py receipt production-approval-receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: approved-production-handoff
+          path: production-approval-receipt.json
+          if-no-files-found: error
+          retention-days: 7
