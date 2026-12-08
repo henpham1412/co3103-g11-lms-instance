@@ -22,10 +22,28 @@ The LMS Instance is the learning backend and the **main documentation entry poin
 - **Administrators** manage local access, content reports, operational reports, and audit records.
 - **Adaptive Learning** uses quiz evidence, persisted topic mastery, and skill prerequisites. Java Fundamentals demonstrates next-activity advice for a strong learner and additional practice for a learner with weak skills. [Ranking and test cases](docs/lms9-recommendation-engine.md) · [Mastery computation](docs/lms9-mastery-persistence.md)
 
-<p align="center">
-  <img src="docs/images/production-assignment-feedback.png" width="850" alt="Synthetic learner viewing a graded PDF assignment and tutor feedback"><br>
-  <em>Graded PDF and tutor feedback from a synthetic production acceptance account.</em>
-</p>
+## Synthetic demo in production
+
+### Adaptive Learning
+
+Both students completed three Java Fundamentals lessons. An scored 100% and sees the next quiz in the course sequence. Binh scored 0% and sees targeted practice for weak prerequisite topics.
+
+| An · next activity | Binh · additional practice |
+| --- | --- |
+| <img src="docs/images/demo-adaptive-next.png" alt="An sees Quiz 2 - Objects as the next learning activity"> | <img src="docs/images/demo-adaptive-practice.png" alt="Binh sees Quiz 1 - Types and Loops as additional practice for weak topics"> |
+
+### Student Dashboard
+
+An's dashboard shows enrolled classes, assessment history counts and completed Java Fundamentals progress.
+
+![Synthetic student dashboard with two classes, two assessment records and 100 percent Java Fundamentals progress](docs/images/demo-student-dashboard.png)
+
+### Administrator Reports
+
+Operational Reports filtered to the synthetic Java Fundamentals class show enrollment, lesson completion and assessment activity.
+
+![Administrator Operational Reports scoped to the synthetic Java Fundamentals class](docs/images/demo-administrator-reports.jpg)
+
 
 ## Architecture
 
@@ -53,7 +71,7 @@ Central Identity establishes global identity and signs access tokens. The LMS va
 
 ## Docker Quick Start
 
-From an empty parent directory, install Git, Docker with Compose v2, Bash and OpenSSL. On Windows use Docker Desktop and Git Bash. The sibling names are the default build contexts.
+From an empty parent directory, install Git, Docker with Compose v2, Bash, OpenSSL and Python 3.10 or later. The demo seeder uses the Python standard library. On Windows use Docker Desktop and Git Bash. The sibling names are the default build contexts.
 
 ```bash
 git clone --branch main https://github.com/henpham1412/co3103-g11-central-identity.git
@@ -70,7 +88,37 @@ docker compose --env-file .env.docker up -d --no-build --wait --wait-timeout 240
 docker compose --env-file .env.docker ps
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The initializer writes local credentials and signing material. The default stack starts five services. Follow the [deployment and demo guide](docs/deployment-and-demo-guide.md#3-fresh-local-deployment) for exact historical baseline checkouts, local demo data and health checks. Use the [administrator bootstrap guide](docs/administrator-bootstrap.md) when initializing an administrator on a new database. Keep generated credentials in local owner-controlled storage.
+Open [http://localhost:3000](http://localhost:3000). The initializer writes local credentials and signing material. The default stack starts five services. Keep generated credentials in local owner-controlled storage.
+
+### Populate the local demo
+
+Run this in the LMS repository after the stack is healthy. Use a fresh, dedicated local demo stack and choose a strong password used only for this demo. Use `python3` in the command if that is your installed Python executable.
+
+```bash
+(
+  if ! read -rsp 'Demo-only password: ' DEMO_PASSWORD || [ -z "$DEMO_PASSWORD" ]; then
+    printf '\nA demo-only password is required.\n' >&2
+    exit 1
+  fi
+  printf '\n'
+  DEMO_PASSWORD="$DEMO_PASSWORD" python scripts/seed-demo.py --confirm-demo-seed
+)
+```
+
+The seeder checks the local gateway and refuses to write to databases containing non-demo accounts. It provisions the demo identities, including the initial Administrator, and seeds Java Fundamentals (`DEMO101`), the fresh Web journey (`FRESH201`) and the archived workshop (`ARCH001`). Use the seeder on the dedicated local stack only.
+
+Sign in at [localhost:3000/login](http://localhost:3000/login) with an account below and the demo password entered above.
+
+| Local account | What to open |
+| --- | --- |
+| `admin1@demo.lms.test` | Administrator → Operational Reports for enrollment, completion and assessment |
+| `tutor1@demo.lms.test` | Java Fundamentals and the archived workshop |
+| `tutor2@demo.lms.test` | Fresh Web class and pending enrollment requests |
+| `student1@demo.lms.test` | Java progress and the next-activity recommendation |
+| `student2@demo.lms.test` | Java progress and the additional-practice recommendation |
+| `student3@demo.lms.test` | The fresh Web enrollment journey |
+
+[Local deployment and health checks](docs/deployment-and-demo-guide.md#3-fresh-local-deployment) · [Full demo walkthrough and account list (Vietnamese)](docs/manual-acceptance-runbook-vi.md#4-tài-khoản-và-dữ-liệu-demo) · [Bootstrap a non-demo Administrator](docs/administrator-bootstrap.md)
 
 ## Documentation and evidence
 
